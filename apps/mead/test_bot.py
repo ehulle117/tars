@@ -32,3 +32,11 @@ def test_reminder_message():
     assert "in 1 day." in msg and "`not yet`" in msg
     assert "reminded tomorrow" in bot.task_message({**t, "every_days": None})
     assert bot.reminder_of(bot.task_message({**t, "reminder": None})) is None
+
+
+def test_ha_temp_f():
+    ok = {"state": "69.62", "attributes": {"unit_of_measurement": "°F"}}
+    assert bot.ha_temp_f(ok) == approx(69.6)
+    assert bot.ha_temp_f({**ok, "state": "unavailable"}) is None
+    assert bot.ha_temp_f({**ok, "attributes": {"unit_of_measurement": "°C"}}) is None  # never save °C as °F
+    assert bot.ha_temp_f({"message": "Entity not found."}) is None

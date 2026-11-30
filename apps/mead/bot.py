@@ -1,7 +1,7 @@
 """Mead Log Discord bot: posts each due task at 6 AM ET; replies feed readings and steps back into the app.
 
 Reply to a task message with:
-  - a reading, e.g. "1.040" or "1.040 68F"  -> saved
+  - a reading, e.g. "1.040" or "1.040 68F"  -> saved; with no temp, the HA_TEMP_ENTITY sensor's is used (if set)
   - "done"                                  -> logs the step (nutrient, stabilize, ...)
   - "not yet"                               -> on a reminder: ask again in its repeat interval
 """
@@ -18,6 +18,9 @@ from discord.ext import tasks
 
 MEAD_URL = os.environ.get("MEAD_URL", "http://mead-svc:8770")
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "http://homebrew.case.local")
+HA_URL = os.environ.get("HA_URL", "http://homeassistant-svc:8123")
+HA_TEMP_ENTITY = os.environ.get("HA_TEMP_ENTITY", "")  # e.g. sensor.living_room_..._temperature
+HA_TOKEN = os.environ.get("HA_TOKEN", "")  # HA long-lived token; unset = no fallback
 REPOST_DAYS = 3  # an open task is posted again after this many days
 SG_RE = re.compile(r"\b([01]\.\d{3,4})\b")
 TEMP_RE = re.compile(r"\b(\d{2,3}(?:\.\d)?)\s*°?\s*f\b", re.I)
@@ -37,6 +40,16 @@ def parse_reading(text: str) -> Optional[Tuple[float, Optional[float]]]:
         return None
     t = TEMP_RE.search(text)
     return float(m.group(1)), float(t.group(1)) if t else None
+
+
+def ha_temp_f(state: dict) -> Optional[float]:
+    """An HA /api/states body -> °F, or None if it's unavailable or not in °F."""
+    if state.get("attributes", {}).get("unit_of_measurement") != "°F":
+        return None
+    try:
+        return round(float(state["state"]), 1)
+    except (KeyError, TypeError, ValueError):  # "unavailable", "unknown"
+        return None
 
 
 def batch_of(message_text: str) -> Optional[int]:
@@ -77,7 +90,21 @@ def main():
     client = discord.Client(intents=discord.Intents.default())
     http: Optional[aiohttp.ClientSession] = None
 
+    async def room_temp() -> Optional[float]:
+        if not (HA_TOKEN and HA_TEMP_ENTITY):
+            return None
+        try:
+            async with http.get(f"{HA_URL}/api/states/{HA_TEMP_ENTITY}", timeout=aiohttp.ClientTimeout(total=5),
+                                headers={"Authorization": f"Bearer {HA_TOKEN}"}) as r:
+                return ha_temp_f(await r.json()) if r.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError) as e:
+            log.warning("HA temp lookup failed: %s", e)
+            return None
+
     async def save_reading(bid: int, sg: float, temp: Optional[float], note: str) -> str:
+        from_ha = temp is None and (temp := await room_temp()) is not None
+        if from_ha:
+            note += " (temp from HA)"
         data = {"sg": f"{sg:.3f}", "temp_f": "" if temp is None else str(temp), "note": note,
                 "taken_on": dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()}
         async with http.post(f"{MEAD_URL}/batch/{bid}/reading", data=data, allow_redirects=False) as r:
@@ -87,7 +114,8 @@ def main():
             b = await r.json()
         abv = f", ABV {b['abv']}%" if b["abv"] is not None else ""
         nxt = f"\nNext: {b['task']}" if b["task"] else ""
-        return f"✅ Saved {sg:.3f}{f' at {temp:g}°F' if temp else ''} for **{b['name']}**{abv}.{nxt}"
+        where = f" at {temp:g}°F{' (room temp from HA)' if from_ha else ''}" if temp else ""
+        return f"✅ Saved {sg:.3f}{where} for **{b['name']}**{abv}.{nxt}"
 
     @tasks.loop(time=dt.time(6, 0, tzinfo=ZoneInfo("America/New_York")))
     async def post_tasks():

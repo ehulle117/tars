@@ -201,6 +201,18 @@ spec:
               value: "1559709419422490625"
             - name: ALLOWED_USER_IDS
               value: "251566145092452352"
+            # A reading replied without a temp gets this sensor's (°F) so SG is temp-corrected.
+            # Switch to sensor.kitchen_kitchen_monitor_temperature once that sensor moves to the mead spot.
+            - name: HA_URL
+              value: http://homeassistant-svc.apps.svc.cluster.local:8123
+            - name: HA_TEMP_ENTITY
+              value: sensor.living_room_living_room_monitor_lcd_temperature
+            - name: HA_TOKEN  # HA long-lived token; optional, the bot just skips the fallback without it
+              valueFrom:
+                secretKeyRef:
+                  name: mead-ha-token
+                  key: token
+                  optional: true
             - name: DISCORD_BOT_TOKEN
               valueFrom:
                 secretKeyRef:
