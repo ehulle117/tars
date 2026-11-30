@@ -23,6 +23,16 @@ Batch → **Details → iSpindel**: type the device's name. While that batch is 
 - three days of hourly points within 0.001 count as stable (the hand-reading rule still needs a week);
 - quiet for 12 h, or battery under 3.5 V, becomes a task on the dashboard and in Discord.
 
+## Calibrating from the batch
+
+Every iSpindel reading stores the device's tilt (`reading.angle`), and so does a hand reading logged for today on a
+batch whose iSpindel posted in the last 20 minutes. Those hand readings are calibration points: after 3-4 spread over
+a ferment, fit SG against angle and put the polynomial on the device:
+
+```sql
+SELECT taken_on, sg, temp_f, angle FROM reading WHERE note IS NOT 'iSpindel' AND angle IS NOT NULL;
+```
+
 ## Calibration offset
 
 On `/devices`, set the SG offset if it disagrees with the hydrometer (reads 1.012 when the hydrometer says

@@ -35,6 +35,7 @@ DEVICE_NOTE = "iSpindel"  # the note on readings the iSpindel logs
 TRACKING = "iSpindel is tracking gravity"  # next step while it does; nothing for people to do
 LOG_EVERY = timedelta(minutes=55)  # one logged reading an hour, however often it posts
 STALE = timedelta(hours=12)
+FRESH = timedelta(minutes=20)  # a hand reading keeps the linked iSpindel's tilt if it posted this recently
 LOW_BATTERY = 3.5  # volts
 BOTTLE_KINDS = ["drank", "gave away", "broke"]
 PROTOCOLS = {"tosna": "TOSNA (Fermaid-O)", "recipe": "As recipe (no checklist)"}
@@ -91,7 +92,7 @@ CREATE TABLE IF NOT EXISTS reminder (
 ADDED_COLUMNS = [("batch", "bottles", "INTEGER"), ("reading", "who", "TEXT"), ("event", "who", "TEXT"),
                  ("expense", "who", "TEXT"), ("inventory", "reorder_at", "REAL"),
                  ("batch", "ready_on", "TEXT"), ("batch", "ispindel", "TEXT"), ("batch", "snooze_until", "TEXT"),
-                 ("batch", "actual_gal", "REAL")]
+                 ("batch", "actual_gal", "REAL"), ("reading", "angle", "REAL")]
 
 
 def db():
@@ -541,11 +542,15 @@ async def add_reading(bid: int, request: Request):
     sg = num(f.get("sg"))
     if sg is None or not 0.980 <= sg <= 1.200:
         raise HTTPException(400, "SG must be between 0.980 and 1.200")
+    taken_on = f.get("taken_on") or date.today().isoformat()
     with db() as con:
-        get_batch(con, bid)
-        con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, ph, note, who) VALUES (?,?,?,?,?,?,?)",
-                    (bid, f.get("taken_on") or date.today().isoformat(), sg, num(f.get("temp_f")),
-                     num(f.get("ph")), f.get("note"), who(request)))
+        b = get_batch(con, bid)
+        # Pair a same-day hand reading with the iSpindel's current tilt: these pairs are its calibration points.
+        d = con.execute("SELECT angle, last_seen FROM device WHERE name=?", (b["ispindel"],)).fetchone() \
+            if b["ispindel"] and taken_on == date.today().isoformat() else None
+        angle = d["angle"] if d and d["last_seen"] and datetime.now() - datetime.fromisoformat(d["last_seen"]) <= FRESH else None
+        con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, ph, note, who, angle) VALUES (?,?,?,?,?,?,?,?)",
+                    (bid, taken_on, sg, num(f.get("temp_f")), num(f.get("ph")), f.get("note"), who(request), angle))
     return back(f"/batch/{bid}")
 
 
@@ -1267,9 +1272,9 @@ async def ispindel(request: Request):
         due = not d["last_logged"] or now - datetime.fromisoformat(d["last_logged"]) >= LOG_EVERY
         logged = bool(b) and due and 0.980 <= sg <= 1.200
         if logged:
-            con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, note, who) VALUES (?,?,?,?,?,?)",
+            con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, note, who, angle) VALUES (?,?,?,?,?,?,?)",
                         (b["id"], now.date().isoformat(), sg, None if temp_f is None else round(temp_f, 1),
-                         DEVICE_NOTE, DEVICE_NOTE))
+                         DEVICE_NOTE, DEVICE_NOTE, num_or("angle")))
             con.execute("UPDATE device SET last_logged=? WHERE name=?", (now.isoformat(timespec="seconds"), name))
     return {"ok": True, "batch": b["name"] if b else None, "logged": logged, "sg": sg}
 

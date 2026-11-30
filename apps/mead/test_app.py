@@ -428,6 +428,13 @@ def test_ispindel():
     rd = con.execute("SELECT sg, temp_f, note FROM reading WHERE batch_id=?", (bid,)).fetchall()
     assert [tuple(x) for x in rd] == [(1.05, 68.0, "iSpindel")]
     assert con.execute("SELECT gravity FROM device WHERE name='spindel1'").fetchone()[0] == 1.049
+    assert con.execute("SELECT angle FROM reading WHERE batch_id=? AND note='iSpindel'", (bid,)).fetchone()[0] == 40.1
+    # a hand reading today keeps the device's fresh tilt (a calibration point); a backdated one doesn't
+    c.post(f"/batch/{bid}/reading", data={"sg": "1.048"})
+    c.post(f"/batch/{bid}/reading", data={"sg": "1.060", "taken_on": (date.today() - timedelta(days=2)).isoformat()})
+    pts = con.execute("SELECT sg, angle FROM reading WHERE batch_id=? AND note IS NOT 'iSpindel' ORDER BY sg", (bid,)).fetchall()
+    assert [tuple(x) for x in pts] == [(1.048, 40.1), (1.06, None)]
+    con.execute("DELETE FROM reading WHERE batch_id=? AND note IS NOT 'iSpindel'", (bid,)).connection.commit()
     # Plato and an offset
     c.post("/devices/spindel1", data={"offset": "-0.002"})
     con.execute("UPDATE device SET last_logged=NULL WHERE name='spindel1'").connection.commit()
