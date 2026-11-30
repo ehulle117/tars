@@ -60,7 +60,7 @@
         {% if b.status != "recipe" %}<form method="post" action="/batch/{{ b.id }}/clone"><button class="ghost">Clone as new batch</button></form>
         <form method="post" action="/batch/{{ b.id }}/save-recipe"><button class="ghost">Save as recipe</button></form>
         <a class="btn ghost" href="/batch/{{ b.id }}/label">Print labels</a>
-        <a class="btn ghost" href="/calc{% if s.cur and b.volume_gal %}?b_cur={{ '%.3f'|format(s.cur) }}&b_vol={{ b.volume_gal }}&s_vol={{ b.volume_gal }}&ph={{ ph }}&abv={{ '%.1f'|format(s.abv) }}{% endif %}">Stabilize / backsweeten math</a>{% endif %}
+        <a class="btn ghost" href="/calc{% set v = b.actual_gal or b.volume_gal %}{% if s.cur and v %}?b_cur={{ '%.3f'|format(s.cur) }}&b_vol={{ v }}&s_vol={{ v }}&ph={{ ph }}&abv={{ '%.1f'|format(s.abv) }}{% endif %}">Stabilize / backsweeten math</a>{% endif %}
         <form method="post" action="/batch/{{ b.id }}/delete" onsubmit="return confirm('Delete {{ b.name|e }} and all its readings?')"><button class="danger">Delete {{ "recipe" if b.status == "recipe" else "batch" }}</button></form>
       </div>
     </details>
@@ -89,6 +89,20 @@
       <input type="hidden" name="kind" value="{{ s.done_kind }}"><button class="ghost">Mark done: {{ s.done_kind }}</button></form>{% endif %}
   </div>
 </section>
+{% endif %}
+
+{% if b.status in ("primary", "secondary", "aging") %}
+<section id="bottling"><details><summary><b>Bottle this batch</b></summary>
+  {% set packaging = stock_all|selectattr("kind", "equalto", "packaging")|list %}
+  <form class="row" method="post" action="/batch/{{ b.id }}/bottling">
+    <label>Date<input name="bottle_date" type="date" value="{{ today }}"></label>
+    <label>Bottles filled<input name="filled" type="number" step="1" min="1" required style="width:5rem"></label>
+    <label>New bottles<input name="new" type="number" step="1" min="0" placeholder="all" style="width:5rem" title="The rest are reused; only new ones come off the shelf"></label>
+    <label>Bottles from<select name="bottle_inv"><option value="">— none —</option>{% for i in packaging %}<option value="{{ i.id }}" {{ "selected" if pack.bottle and i.id == pack.bottle.id }}>{{ i.name }} ({{ "%g"|format(i.qty|round(2)) }} {{ i.unit or "" }})</option>{% endfor %}</select></label>
+    <label>Corks from<select name="cork_inv" required><option value="">— pick —</option>{% for i in packaging %}<option value="{{ i.id }}" {{ "selected" if pack.cork and i.id == pack.cork.id }}>{{ i.name }} ({{ "%g"|format(i.qty|round(2)) }} {{ i.unit or "" }})</option>{% endfor %}</select></label>
+    <button>Bottle it</button>
+  </form>
+</details></section>
 {% endif %}
 
 {% if b.status != "recipe" %}
@@ -121,7 +135,12 @@
   {% if b.target_og %}<div><small>Target OG</small><b>{{ "%.3f"|format(b.target_og) }}</b></div>{% endif %}
   {% if b.target_fg %}<div><small>Target FG</small><b>{{ "%.3f"|format(b.target_fg) }}{% if b.target_fg_max %}–{{ "%.3f"|format(b.target_fg_max) }}{% endif %}</b></div>{% endif %}
   {% if s.est_og and (s.reads or b.target_og) %}<div><small>Recipe est. OG</small><b>{{ "%.3f"|format(s.est_og) }}</b></div>{% endif %}
+  {% if b.actual_gal %}<div><small>Volume</small><b>{{ "%g"|format(b.actual_gal) }} gal</b></div>{% endif %}
 </section>
+{% if s.vol_hint %}<form class="row" method="post" action="/batch/{{ b.id }}/volume" style="margin-top:.5rem">
+  <span class="soft">OG suggests ≈ {{ "%g"|format(s.vol_hint) }} gal ({{ "set" if b.actual_gal else "planned" }} {{ "%g"|format(b.actual_gal or b.volume_gal) }})</span>
+  <input type="hidden" name="actual_gal" value="{{ s.vol_hint }}"><button class="ghost">Use {{ "%g"|format(s.vol_hint) }} gal</button>
+</form>{% endif %}
 
 <nav class="secnav" aria-label="Batch sections">
   <a href="#overview">Overview</a><a href="#readings">Readings {{ s.reads|length }}</a><a href="#costs">Costs {{ s.expenses|length }}</a>
@@ -172,17 +191,32 @@
   </section>
 </div>
 
+{% if b.status == "planned" %}
+<section class="task" id="start">
+  <b class="next">Start this batch</b>
+  <form class="row" method="post" action="/batch/{{ b.id }}/start" style="margin-top:0">
+    <label>Pitch date<input name="start_date" type="date" value="{{ today }}"></label>
+    <label>OG<input name="sg" type="number" step="0.001" min="0.980" max="1.200" required placeholder="{{ '%.3f'|format(s.est_og or b.target_og or 1.100) }}"></label>
+    <label>Temp °F<input name="temp_f" type="number" step="0.1" placeholder="optional"></label>
+    <label>Volume (gal)<input name="actual_gal" type="number" step="0.01" min="0.01" max="50" placeholder="{{ '%g'|format(b.volume_gal) if b.volume_gal else 'measured' }}"></label>
+    <label><input type="checkbox" name="take" checked> Take ingredients from stock</label>
+    <button>Start this batch</button>
+  </form>
+</section>
+{% endif %}
+
 {% if plan %}
 <section id="plan">
   <div style="display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:baseline;justify-content:space-between">
     <h2>From the shelf</h2>
     <span class="muted small">What this batch takes, matched to inventory. Tick what you're using now.</span>
   </div>
+  {% if water is not none and water >= 0 and water < (b.actual_gal or b.volume_gal) %}{% set v = b.actual_gal or b.volume_gal %}<p class="soft" style="margin:.25rem 0 .5rem">Honey/juice ≈ {{ "%.2f"|format(v - water) }} gal → add ≈ {{ "%.2f"|format(water) }} gal water to reach {{ "%g"|format(v) }} gal</p>{% endif %}
   <form method="post" action="/batch/{{ b.id }}/use-many">
   <div class="scroll"><table>
     <tr><th>Use</th><th>Recipe says</th><th>From stock</th><th class="r">Qty</th><th>Unit</th><th>Status</th></tr>
     {% for r in plan %}{% set n = loop.index %}{% set inv = r.inv %}<tr>
-      <td><input type="checkbox" name="use-{{ n }}" aria-label="Use {{ r.name }}" {{ "checked" if inv and not r.used and not r.later and r.enough }}></td>
+      <td><input type="checkbox" name="use-{{ n }}" aria-label="Use {{ r.name }}" {{ "checked" if inv and not r.used and not r.later and not r.dose and r.enough }}></td>
       <td class="wrap">{{ r.name }}{% if r.amount %} <span class="muted">· {{ "%g"|format(r.amount) }} {{ r.unit or "" }}</span>{% endif %}</td>
       <td><select name="inv-{{ n }}" aria-label="Stock item for {{ r.name }}"><option value="">— not from stock —</option>
         {% for i in stock_all %}<option value="{{ i.id }}" {{ "selected" if inv and i.id == inv.id }}>{{ i.name }} ({{ "%g"|format(i.qty|round(2)) }} {{ i.unit or "" }})</option>{% endfor %}</select></td>
@@ -193,7 +227,7 @@
         {% elif r.need is none %}<span class="pill accent">weigh it · {{ "%g"|format(r.have|round(2)) }} {{ inv.unit or "" }} on hand</span>
         {% elif r.enough %}<span class="pill info">enough · {{ "%g"|format(r.have|round(2)) }} on hand</span>
         {% else %}<span class="pill warn">short · {{ "%g"|format(r.have|round(2)) }} of {{ "%g"|format(r.need|round(2)) }} {{ inv.unit or "" }}</span>{% endif %}
-        {% if r.later %}<span class="muted"> · added later</span>{% endif %}</td>
+        {% if r.later %}<span class="muted"> · added later</span>{% endif %}{% if r.dose %}<span class="muted"> · per dose</span>{% endif %}</td>
     </tr>{% endfor %}
   </table></div>
   <div style="display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.75rem">
@@ -276,6 +310,7 @@
       <td><form class="inline" method="post" action="/batch/{{ b.id }}/ingredient/{{ i.id }}/delete"><button class="link" title="Remove">✕</button></form></td>
     </tr>{% else %}<tr><td colspan="6" class="muted">No ingredients yet.</td></tr>{% endfor %}
   </table></div>
+  {% if s.tosna %}<p class="muted small">Nutrients (TOSNA, live): Fermaid O {{ s.tosna.total_g }} g in 4 doses{% if s.tosna.goferm_g %} · Go-Ferm {{ s.tosna.goferm_g }} g in {{ "%g"|format(s.tosna.goferm_g * 20) }} mL water{% endif %}</p>{% endif %}
   <form class="row" method="post" action="/batch/{{ b.id }}/ingredient">
     <label>Kind<select name="kind">{% for k in kinds %}<option>{{ k }}</option>{% endfor %}</select></label>
     <label>Name<input name="name" placeholder="orange blossom"></label>
@@ -348,6 +383,7 @@
       <label>Status<select name="status">{% for st in statuses %}<option {{ "selected" if st == b.status }}>{{ st }}</option>{% endfor %}</select></label>
       <label>Style<input name="style" value="{{ b.style or '' }}" placeholder="traditional, melomel…" list="styles"></label>
       <label>Volume (gal)<input name="volume_gal" type="number" step="0.01" value="{{ b.volume_gal or '' }}"></label>
+      <label>Actual volume (gal)<input name="actual_gal" type="number" step="0.01" min="0" max="50" value="{{ b.actual_gal or '' }}" placeholder="measured" title="What's really in the fermenter; used for nutrients and cost/gal"></label>
       <label>Yeast<input name="yeast" value="{{ b.yeast or '' }}" placeholder="71B, D47, EC-1118…"></label>
       <label>Yeast N need<select name="n_need">{% for n in n_needs %}<option {{ "selected" if n == b.n_need }}>{{ n }}</option>{% endfor %}</select></label>
       <label>Nutrients<select name="nutrient_protocol">{% for k, v in protocols.items() %}<option value="{{ k }}" {{ "selected" if k == b.nutrient_protocol }}>{{ v }}</option>{% endfor %}</select></label>

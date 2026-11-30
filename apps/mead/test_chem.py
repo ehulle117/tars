@@ -84,3 +84,12 @@ def test_convert():
     assert chem.convert(3, "tsp", "tbsp") == approx(1) and chem.convert(1, "gal", "ml") == approx(3785.41, rel=1e-4)
     assert chem.convert(2, "each", "each") == 2
     assert chem.convert(1, "tsp", "g") is None and chem.convert(1, "each", "lb") is None  # no weight<->volume
+
+
+def test_volume_water_goferm():
+    honey = [{"kind": "honey", "amount": 8.6, "unit": "lb", "ppg": 35}]
+    assert chem.implied_volume(honey, 1.073) == approx(4.12, abs=0.01)
+    assert chem.implied_volume([], 1.05) is None
+    assert chem.water_to_add(honey, 5) == approx(4.28, abs=0.01)
+    assert chem.water_to_add([{"kind": "honey", "amount": 1, "unit": "gal", "ppg": 35}], 5) == approx(4)  # honey by volume
+    assert chem.goferm_g(10) == 12.5

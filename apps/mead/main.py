@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS reminder (
 
 ADDED_COLUMNS = [("batch", "bottles", "INTEGER"), ("reading", "who", "TEXT"), ("event", "who", "TEXT"),
                  ("expense", "who", "TEXT"), ("inventory", "reorder_at", "REAL"),
-                 ("batch", "ready_on", "TEXT"), ("batch", "ispindel", "TEXT"), ("batch", "snooze_until", "TEXT")]
+                 ("batch", "ready_on", "TEXT"), ("batch", "ispindel", "TEXT"), ("batch", "snooze_until", "TEXT"),
+                 ("batch", "actual_gal", "REAL")]
 
 
 def db():
@@ -213,6 +214,17 @@ def back(path: str):
     return RedirectResponse(path, status_code=303)
 
 
+def vol(b):
+    """What's really in the fermenter: the measured volume once there is one, else the plan."""
+    return b["actual_gal"] or b["volume_gal"]
+
+
+def yeast_g(b):
+    """Grams of yeast when the yeast line says so ('Lalvin 71B-1122 (5 g)'), else None."""
+    m = re.search(r"(\d+(?:\.\d+)?)\s*g\b", b["yeast"] or "")
+    return float(m.group(1)) if m else None
+
+
 def stats(con, b) -> dict:
     """Everything derived for one batch."""
     ings = [dict(r) for r in con.execute("SELECT * FROM ingredient WHERE batch_id=? ORDER BY added_on, id", (b["id"],))]
@@ -223,7 +235,7 @@ def stats(con, b) -> dict:
                       (b["id"],)).fetchall()
     kinds = [e[0] for e in evs]
     stabilized = [e[1] for e in evs if e[0] == "stabilize"]
-    est_og = chem.estimate_og(ings, b["volume_gal"] or 0)
+    est_og = chem.estimate_og(ings, vol(b) or 0)
     og = reads[0]["sg_c"] if reads else (est_og or b["target_og"])
     cur = reads[-1]["sg_c"] if len(reads) > 1 else None
     stable = chem.is_stable([(r["taken_on"], r["sg_c"]) for r in reads])
@@ -242,10 +254,16 @@ def stats(con, b) -> dict:
     if og and cur:
         s["abv"] = chem.abv_high(og, cur) if og > 1.100 else chem.abv(og, cur)
         s["att"] = chem.attenuation(og, cur)
-    if og and b["volume_gal"]:
+    if reads:  # the OG says how much must really be in there
+        implied = chem.implied_volume(ings, og)
+        if implied and vol(b) and abs(implied - vol(b)) > 0.05 * vol(b):
+            s["vol_hint"] = round(implied, 2)
+    if og and vol(b):
         s["break"] = chem.sugar_break(og)
         if b["nutrient_protocol"] == "tosna":
-            s["tosna"] = chem.tosna(og, b["volume_gal"], b["n_need"] or "medium", bool(b["goferm"]))
+            s["tosna"] = chem.tosna(og, vol(b), b["n_need"] or "medium", bool(b["goferm"]))
+            if b["goferm"] and yeast_g(b):
+                s["tosna"]["goferm_g"] = chem.goferm_g(yeast_g(b))
             pitch = date.fromisoformat(b["start_date"]) if b["start_date"] else None
             for n, d in enumerate(s["tosna"]["doses"]):  # dates from the pitch date, when there is one
                 if not pitch:
@@ -254,8 +272,8 @@ def stats(con, b) -> dict:
                     d["when"] = "on " + day(pitch + timedelta(days=n + 1))
                 else:
                     d["when"] = f"at the 1/3 break (SG {s['break']:.3f}) or by {day(pitch + timedelta(days=7))}"
-    if cost and b["volume_gal"]:
-        s["cost_gal"] = cost / b["volume_gal"]
+    if cost and vol(b):
+        s["cost_gal"] = cost / vol(b)
         s["cost_bottle"] = s["cost_gal"] / BOTTLES_PER_GAL
     if cost and b["bottles"]:
         s["per_bottle"] = cost / b["bottles"]  # actual bottles filled beats the 750 mL estimate
@@ -367,14 +385,14 @@ def index(request: Request):
                                "AND (unit_cost IS NULL OR unit_cost = 0)").fetchone()[0]
         bottles = con.execute("SELECT COALESCE(SUM(qty), 0) FROM inventory WHERE kind='packaging' "
                               "AND lower(name) LIKE '%bottle%'").fetchone()[0]
-        made = con.execute("SELECT SUM(bottles), SUM(volume_gal) FROM batch WHERE bottles > 0 "
-                           "AND volume_gal > 0").fetchone()
+        made = con.execute("SELECT SUM(bottles), SUM(COALESCE(actual_gal, volume_gal)) FROM batch "
+                           "WHERE bottles > 0 AND COALESCE(actual_gal, volume_gal) > 0").fetchone()
     upnext = sorted(((b, s) for g in groups.values() for b, s in g if s["next"] and not s["auto"]),
                     key=lambda bs: bs[1]["due"] or date.max)
     active = [bs for st in ("primary", "secondary", "aging") for bs in groups[st]]
     per_gal = made[0] / made[1] if made[0] else BOTTLES_PER_GAL  # your own past yield, once there is one
     shelf = {"out": out, "unpriced": unpriced, "bottles": bottles, "shopping": shopping_open,
-             "need": round(sum(b["volume_gal"] or 0 for b, _ in active) * per_gal)}
+             "need": round(sum(vol(b) or 0 for b, _ in active) * per_gal)}
     bal, settle = settle_up(payments)
     return tpl.TemplateResponse(request, "index.html", {
         "groups": groups, "upnext": upnext, "active": active, "today": date.today(), "shelf": shelf,
@@ -413,20 +431,22 @@ def batch_view(request: Request, bid: int):
         b = get_batch(con, bid)
         s = stats(con, b)
         events = con.execute("SELECT * FROM event WHERE batch_id=? ORDER BY on_date, id", (bid,)).fetchall()
-        plan = plan_rows(con, b, s["ings"]) if b["status"] in ("planned", "primary") else []
+        plan = plan_rows(con, b, s["ings"], s) if b["status"] in ("planned", "primary") else []
         photos = con.execute("SELECT * FROM photo WHERE batch_id=? ORDER BY id DESC", (bid,)).fetchall()
         device_names = [r[0] for r in con.execute("SELECT name FROM device ORDER BY name")]
         stock_all = con.execute("SELECT * FROM inventory WHERE kind IS NOT 'equipment' ORDER BY kind, name").fetchall()
         reminders = con.execute("SELECT * FROM reminder WHERE batch_id=? AND done_on IS NULL ORDER BY due_on, id",
                                 (bid,)).fetchall()
+        pack = {w: max((i for i in stock_all if i["kind"] == "packaging" and w in i["name"].lower()),
+                       key=lambda i: i["qty"], default=None) for w in ("bottle", "cork")}  # bottling card defaults
     return tpl.TemplateResponse(request, "batch.html", {"plan": plan, "stock_all": stock_all, "photos": photos,
-        "reminders": reminders,
+        "reminders": reminders, "pack": pack,
         "device_names": device_names,
         "b": b, "s": s, "events": events, "statuses": STATUSES, "kinds": KINDS, "event_kinds": EVENTS, "units": UNITS,
         "stock": con.execute("SELECT * FROM inventory WHERE qty > 0.005 AND kind IS NOT 'equipment' "
                              "ORDER BY kind, name").fetchall(),
         "n_needs": list(chem.N_FACTOR), "protocols": PROTOCOLS, "today": date.today().isoformat(),
-        "bottle_kinds": BOTTLE_KINDS})
+        "bottle_kinds": BOTTLE_KINDS, "water": chem.water_to_add(s["ings"], vol(b))})
 
 
 @app.post("/batch/{bid}")
@@ -439,13 +459,26 @@ async def batch_update(bid: int, request: Request):
         get_batch(con, bid)
         con.execute("""UPDATE batch SET name=?, status=?, style=?, volume_gal=?, yeast=?, n_need=?,
                        nutrient_protocol=?, goferm=?, start_date=?, bottle_date=?, target_og=?, target_fg=?,
-                       target_fg_max=?, source_url=?, notes=?, bottles=?, ready_on=?, ispindel=? WHERE id=?""",
+                       target_fg_max=?, source_url=?, notes=?, bottles=?, ready_on=?, ispindel=?, actual_gal=?
+                       WHERE id=?""",
                     (f["name"], f["status"], f.get("style"), num(f.get("volume_gal")), f.get("yeast"), f["n_need"],
                      f["nutrient_protocol"], 1 if f.get("goferm") else 0, f.get("start_date") or None,
                      f.get("bottle_date") or None, num(f.get("target_og")), num(f.get("target_fg")),
                      num(f.get("target_fg_max")), f.get("source_url") or None, f.get("notes"),
                      int(num(f.get("bottles"))) if num(f.get("bottles")) else None, f.get("ready_on") or None,
-                     (f.get("ispindel") or "").strip() or None, bid))
+                     (f.get("ispindel") or "").strip() or None, num(f.get("actual_gal")), bid))
+    return back(f"/batch/{bid}")
+
+
+@app.post("/batch/{bid}/volume")
+async def set_volume(bid: int, request: Request):
+    f = await request.form()
+    gal = num(f.get("actual_gal"))
+    if gal is None or not 0 < gal <= 50:
+        raise HTTPException(400, "volume must be over 0 and at most 50 gal")
+    with db() as con:
+        get_batch(con, bid)
+        con.execute("UPDATE batch SET actual_gal=? WHERE id=?", (gal, bid))
     return back(f"/batch/{bid}")
 
 
@@ -683,25 +716,32 @@ def match_stock(name: str, kind: str, stock):
     return best
 
 
-def plan_rows(con, b, ings):
+def plan_rows(con, b, ings, s=None):
     """What brewing this batch takes from the shelf: one row per ingredient (plus the yeast), matched to stock,
-    converted to the stock's unit where it can be, with what's on hand and what's already been used."""
+    converted to the stock's unit where it can be, with what's on hand and what's already been used.
+    TOSNA batches get their nutrients from the live schedule instead of typed-in rows, which go stale."""
     stock = con.execute("SELECT * FROM inventory WHERE kind IS NOT 'equipment' ORDER BY kind, name").fetchall()
     used = dict(con.execute("SELECT inventory_id, SUM(qty) FROM expense WHERE batch_id=? AND inventory_id IS NOT NULL "
                             "GROUP BY inventory_id", (b["id"],)).fetchall())
-    lines = [(i["name"] or i["kind"], i["kind"], i["amount"], i["unit"]) for i in ings if i["kind"] != "water"]
+    t = (s or stats(con, b)).get("tosna") if b["nutrient_protocol"] == "tosna" else None
+    lines = [(i["name"] or i["kind"], i["kind"], i["amount"], i["unit"], False) for i in ings if i["kind"] != "water"
+             and not (t and i["kind"] == "nutrient" and re.search(r"fermaid.?o|go.?ferm", i["name"] or "", re.I))]
     if b["yeast"]:
-        grams = re.search(r"(\d+(?:\.\d+)?)\s*g\b", b["yeast"])
-        packets = math.ceil(float(grams.group(1)) / 5) if grams and "lalvin" in b["yeast"].lower() else 1
-        lines.append((b["yeast"], "yeast", packets, "each"))
+        grams = yeast_g(b)
+        packets = math.ceil(grams / 5) if grams and "lalvin" in b["yeast"].lower() else 1
+        lines.append((b["yeast"], "yeast", packets, "each", False))
+    if t:
+        lines.append(("Fermaid O (TOSNA, 4 doses)", "nutrient", t["total_g"], "g", True))
+        if t.get("goferm_g"):
+            lines.append(("Go-Ferm PE (rehydration)", "nutrient", t["goferm_g"], "g", False))
     rows = []
-    for name, kind, amount, unit in lines:
+    for name, kind, amount, unit, dose in lines:
         inv = match_stock(name, kind, stock)
         need = chem.convert(amount, unit, inv["unit"]) if inv and amount else None
         rows.append({"name": name, "kind": kind, "amount": amount, "unit": unit, "inv": inv, "need": need,
                      "have": inv["qty"] if inv else None, "used": used.get(inv["id"]) if inv else None,
                      "enough": inv is not None and need is not None and need <= inv["qty"] + 1e-9,
-                     "later": bool(re.search(r"secondary|post", name.lower()))})
+                     "later": bool(re.search(r"secondary|post", name.lower())), "dose": dose})
     return rows
 
 
@@ -716,6 +756,60 @@ async def use_many(bid: int, request: Request):
                 take_stock(con, bid, num(f.get(f"inv-{n}")), num(f.get(f"qty-{n}")), f.get(f"unit-{n}") or None,
                            None, who(request))
     return back(f"/batch/{bid}#plan")
+
+
+@app.post("/batch/{bid}/start")
+async def start_batch(bid: int, request: Request):
+    """Pitch day: primary, the OG reading, a pitch event and (ticked) the plan taken off the shelf, all or nothing."""
+    f = await request.form()
+    sg, temp, gal = num(f.get("sg")), num(f.get("temp_f")), num(f.get("actual_gal"))
+    if sg is None or not 0.980 <= sg <= 1.200:
+        raise HTTPException(400, "SG must be between 0.980 and 1.200")
+    if gal is not None and not 0 < gal <= 50:
+        raise HTTPException(400, "volume must be over 0 and at most 50 gal")
+    on, by = f.get("start_date") or date.today().isoformat(), who(request)
+    with db() as con:
+        if get_batch(con, bid)["status"] != "planned":
+            raise HTTPException(400, "only a planned batch can be started")
+        con.execute("UPDATE batch SET status='primary', start_date=?, actual_gal=COALESCE(?, actual_gal) WHERE id=?",
+                    (on, gal, bid))
+        con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, ph, note, who) VALUES (?,?,?,?,?,?,?)",
+                    (bid, on, sg, temp, None, "OG", by))
+        b = get_batch(con, bid)  # with the OG and volume in, so the nutrients below are sized from them
+        g = yeast_g(b)
+        note = ((b["yeast"] or "Yeast") + (f" rehydrated in {chem.goferm_g(g):g} g Go-Ferm." if b["goferm"] and g
+                                           else " pitched.") + f" OG {sg:.3f}" + (f" @ {temp:g}F." if temp is not None else "."))
+        con.execute("INSERT INTO event (batch_id, on_date, kind, note, who) VALUES (?,?,?,?,?)", (bid, on, "pitch", note, by))
+        if f.get("take"):
+            s = stats(con, b)
+            for r in plan_rows(con, b, s["ings"], s):
+                if r["inv"] and not r["used"] and not r["later"] and not r["dose"] and r["need"] is not None:
+                    take_stock(con, bid, r["inv"]["id"], r["need"], r["inv"]["unit"], on, by)
+    return back(f"/batch/{bid}")
+
+
+@app.post("/batch/{bid}/bottling")
+async def bottle_batch(bid: int, request: Request):
+    """Bottling day: bottled, a bottle event, bottles and corks off the shelf, open reminders closed; all or nothing."""
+    f = await request.form()
+    filled = num(f.get("filled"))
+    new = filled if num(f.get("new")) is None else num(f.get("new"))
+    if filled is None or filled < 1 or filled != int(filled) or new != int(new) or not 0 <= new <= filled:
+        raise HTTPException(400, "a whole number of bottles filled, and 0 to that many of them new")
+    if not f.get("cork_inv") or (new and not f.get("bottle_inv")):
+        raise HTTPException(400, "pick the corks, and the bottles when any are new")
+    on, by, filled, new = f.get("bottle_date") or date.today().isoformat(), who(request), int(filled), int(new)
+    with db() as con:
+        if get_batch(con, bid)["status"] not in ("primary", "secondary", "aging"):
+            raise HTTPException(400, "only a fermenting or aging batch can be bottled")
+        con.execute("UPDATE batch SET status='bottled', bottle_date=?, bottles=? WHERE id=?", (on, filled, bid))
+        con.execute("INSERT INTO event (batch_id, on_date, kind, note, who) VALUES (?,?,?,?,?)",
+                    (bid, on, "bottle", f"{filled} × 750 mL" + (f" ({filled - new} reused)" if filled - new else ""), by))
+        if new:
+            take_stock(con, bid, num(f.get("bottle_inv")), new, None, on, by)
+        take_stock(con, bid, num(f.get("cork_inv")), filled, None, on, by)
+        con.execute("UPDATE reminder SET done_on=? WHERE batch_id=? AND done_on IS NULL", (on, bid))
+    return back(f"/batch/{bid}")
 
 
 @app.post("/batch/{bid}/shortfalls")
@@ -1042,7 +1136,7 @@ def compare(request: Request):
         rows = []
         for b in con.execute("SELECT * FROM batch WHERE status != 'recipe' ORDER BY start_date DESC, id DESC"):
             s = stats(con, b)
-            rows.append({"b": b, "s": s, "honey": honey_per_gal(s["ings"], b["volume_gal"]),
+            rows.append({"b": b, "s": s, "honey": honey_per_gal(s["ings"], vol(b)),
                          "per_bottle": s.get("per_bottle", s.get("cost_bottle"))})
     return tpl.TemplateResponse(request, "compare.html", {"rows": rows,
                                                           "styles": sorted({r["b"]["style"] for r in rows if r["b"]["style"]})})

@@ -6,6 +6,7 @@ L_PER_GAL = 3.78541
 LB_PER = {"lb": 1.0, "oz": 1 / 16, "kg": 2.20462, "g": 0.00220462}
 GAL_PER = {"gal": 1.0, "l": 1 / L_PER_GAL, "ml": 0.001 / L_PER_GAL, "tbsp": 1 / 256, "tsp": 1 / 768}
 HONEY_PPG = 35.0  # gravity points per lb per gallon
+HONEY_LB_PER_GAL = 12.0  # honey is ~1.42 kg/L
 
 
 def to_lb(amount: float, unit: str) -> Optional[float]:
@@ -40,6 +41,31 @@ def estimate_og(ingredients: List[Dict], volume_gal: float) -> Optional[float]:
         if qty and i.get("ppg"):
             points += qty * i["ppg"]
     return round(1 + points / volume_gal / 1000, 4) if points else None
+
+
+def implied_volume(ingredients: List[Dict], og: float) -> Optional[float]:
+    """The volume these ingredients would have to be in to read this OG."""
+    est = estimate_og(ingredients, 1)
+    return (est - 1) / (og - 1) if est and og > 1 else None
+
+
+def water_to_add(ingredients: List[Dict], volume_gal: float) -> Optional[float]:
+    """Water to top up to volume_gal: honey by weight (~12 lb/gal), juices etc. by their own volume."""
+    if not volume_gal:
+        return None
+    taken = 0.0
+    for i in ingredients:
+        if i["kind"] == "honey":
+            lb = to_lb(i["amount"], i["unit"])  # by weight, or already a volume (gal, l)
+            taken += lb / HONEY_LB_PER_GAL if lb else (to_gal(i["amount"], i["unit"]) or 0)
+        elif i["kind"] != "water" and i.get("ppg"):
+            taken += to_gal(i["amount"], i["unit"]) or 0
+    return volume_gal - taken
+
+
+def goferm_g(yeast_g: float) -> float:
+    """Go-Ferm for rehydration: 1.25 g per g of yeast (in 20x its weight of water)."""
+    return round(yeast_g * 1.25, 1)
 
 
 def abv(og: float, fg: float) -> float:

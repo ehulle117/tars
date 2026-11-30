@@ -501,3 +501,103 @@ def test_snooze_pushes_next_step():
     with con:  # long past: back to the plain text
         con.execute("UPDATE batch SET snooze_until=? WHERE id=?", ((date.today() - timedelta(days=10)).isoformat(), bid))
     assert task()["due"] and "pushed" not in task()["task"]
+
+
+def test_actual_volume_and_live_nutrients():
+    con = main.db()
+    bid = int(c.post("/batch", data={"name": "vol-check"}).url.path.split("/")[-1])
+    details = {"name": "vol-check", "status": "primary", "volume_gal": "5", "n_need": "medium",
+               "nutrient_protocol": "tosna", "goferm": "on", "yeast": "Lalvin 71B (10 g)"}
+    c.post(f"/batch/{bid}", data=details)
+    c.post(f"/batch/{bid}/ingredient", data={"kind": "honey", "name": "clover", "amount": "8.6", "unit": "lb"})
+    c.post(f"/batch/{bid}/ingredient", data={"kind": "nutrient", "name": "Fermaid O", "amount": "99", "unit": "g"})
+    c.post(f"/batch/{bid}/reading", data={"taken_on": "2026-10-01", "sg": "1.073"})
+    page = c.get(f"/batch/{bid}").text
+    assert "OG suggests ≈ 4.12 gal (planned 5)" in page and "add ≈ 4.28 gal water to reach 5 gal" in page
+    before = main.stats(con, main.get_batch(con, bid))["tosna"]["total_g"]
+    assert c.post(f"/batch/{bid}/volume", data={"actual_gal": "60"}).status_code == 400
+    c.post(f"/batch/{bid}/volume", data={"actual_gal": "4.1"})
+    after = main.stats(con, main.get_batch(con, bid))["tosna"]["total_g"]
+    assert after / before == approx(0.82, abs=0.005)
+    assert "OG suggests" not in c.get(f"/batch/{bid}").text
+    c.post(f"/batch/{bid}", data={**details, "actual_gal": "4.1"})  # saving details keeps it
+    assert main.get_batch(con, bid)["actual_gal"] == 4.1
+    plan = {r["name"]: r for r in main.plan_rows(con, main.get_batch(con, bid),
+                                                 con.execute("SELECT * FROM ingredient WHERE batch_id=?", (bid,)).fetchall())}
+    assert "Fermaid O" not in plan and plan["Fermaid O (TOSNA, 4 doses)"]["amount"] == after
+    assert plan["Fermaid O (TOSNA, 4 doses)"]["dose"] and plan["Go-Ferm PE (rehydration)"]["amount"] == 12.5
+    assert "Fermaid O " + str(after) + " g in 4 doses" in c.get(f"/batch/{bid}").text
+    new = int(c.post(f"/batch/{bid}/clone").url.path.split("/")[-1])
+    assert main.get_batch(con, new)["actual_gal"] is None
+
+
+def test_start_batch():
+    con = main.db()
+    q = lambda sql, *a: con.execute(sql, a).fetchall()  # noqa: E731
+    for k, n, qty, u in [("honey", "Start honey", 100, "lb"), ("yeast", "Lalvin 71B", 20, "each"),
+                         ("nutrient", "Go-Ferm PE", 100, "g"), ("nutrient", "Fermaid O", 500, "g")]:
+        c.post("/inventory", data={"kind": k, "name": n, "qty": qty, "unit": u, "paid": 10})
+    details = {"name": "start-check", "status": "planned", "volume_gal": "5", "n_need": "medium",
+               "nutrient_protocol": "tosna", "goferm": "on", "yeast": "Lalvin 71B (5 g)"}
+    bid = int(c.post("/batch", data={"name": "start-check"}).url.path.split("/")[-1])
+    c.post(f"/batch/{bid}", data=details)
+    c.post(f"/batch/{bid}/ingredient", data={"kind": "honey", "name": "clover", "amount": "8.6", "unit": "lb"})
+    assert "Start this batch" in c.get(f"/batch/{bid}").text
+    stock = lambda: dict(q("SELECT id, qty FROM inventory"))  # noqa: E731
+    before = stock()
+    assert c.post(f"/batch/{bid}/start", data={"sg": "1.300", "take": "on"}).status_code == 400
+    c.post(f"/batch/{bid}/start", data={"sg": "1.072", "temp_f": "69", "actual_gal": "4.5", "take": "on"})
+    b = main.get_batch(con, bid)
+    assert (b["status"], b["actual_gal"], b["start_date"]) == ("primary", 4.5, main.date.today().isoformat())
+    assert [tuple(r) for r in q("SELECT sg, note FROM reading WHERE batch_id=?", bid)] == [(1.072, "OG")]
+    assert [r[0] for r in q("SELECT note FROM event WHERE batch_id=? AND kind='pitch'", bid)] == [
+        "Lalvin 71B (5 g) rehydrated in 6.2 g Go-Ferm. OG 1.072 @ 69F."]
+    plan = {r["name"]: r for r in main.plan_rows(con, b, q("SELECT * FROM ingredient WHERE batch_id=?", bid))}
+    after = stock()
+    for name in ("clover", "Lalvin 71B (5 g)", "Go-Ferm PE (rehydration)"):
+        inv = plan[name]["inv"]
+        assert after[inv["id"]] == approx(before[inv["id"]] - plan[name]["used"]) and plan[name]["used"] > 0
+    assert plan["Go-Ferm PE (rehydration)"]["used"] == 6.2
+    fermaid = plan["Fermaid O (TOSNA, 4 doses)"]["inv"]["id"]
+    assert after[fermaid] == before[fermaid] and not plan["Fermaid O (TOSNA, 4 doses)"]["used"]
+    assert "Start this batch" not in c.get(f"/batch/{bid}").text
+    assert c.post(f"/batch/{bid}/start", data={"sg": "1.072"}).status_code == 400  # already started
+
+    short = int(c.post("/batch", data={"name": "start-short"}).url.path.split("/")[-1])
+    c.post(f"/batch/{short}", data={**details, "name": "start-short"})
+    c.post(f"/batch/{short}/ingredient", data={"kind": "honey", "name": "clover", "amount": "900", "unit": "lb"})
+    r = c.post(f"/batch/{short}/start", data={"sg": "1.072", "take": "on"})
+    assert r.status_code == 400 and "Start honey" in r.text
+    assert main.get_batch(con, short)["status"] == "planned" and stock() == after
+    assert not q("SELECT id FROM reading WHERE batch_id=?", short) and not q("SELECT id FROM event WHERE batch_id=?", short)
+
+
+def test_bottle_batch():
+    con = main.db()
+    q = lambda sql, *a: con.execute(sql, a).fetchall()  # noqa: E731
+    for n, qty in [("750 mL bottles", 10), ("Wine bottle", 40), ("Corks #9", 30), ("Cork spare", 2)]:
+        c.post("/inventory", data={"kind": "packaging", "name": n, "qty": qty, "unit": "each", "paid": 10})
+    ids = dict(q("SELECT name, id FROM inventory WHERE kind='packaging'"))
+    bid = con.execute("INSERT INTO batch (name, status, start_date) VALUES ('bottle-check', 'aging', '2026-09-01')").lastrowid
+    con.commit()
+    page = c.get(f"/batch/{bid}").text
+    assert "Bottle this batch" in page
+    assert f'<option value="{ids["Wine bottle"]}" selected' in page and f'<option value="{ids["Corks #9"]}" selected' in page
+    c.post(f"/batch/{bid}/reminder", data={"task": "Taste it", "due_on": main.date.today().isoformat()})
+    assert [t for t in c.get("/api/tasks").json() if t.get("reminder") and t["batch_id"] == bid]
+    stock = lambda: dict(q("SELECT name, qty FROM inventory WHERE kind='packaging'"))  # noqa: E731
+    before = stock()
+    form = {"filled": "25", "new": "3", "bottle_inv": ids["Wine bottle"], "cork_inv": ids["Cork spare"]}
+    assert c.post(f"/batch/{bid}/bottling", data=form).status_code == 400  # 2 corks for 25 bottles
+    assert stock() == before and main.get_batch(con, bid)["status"] == "aging"
+    assert not q("SELECT id FROM event WHERE batch_id=?", bid) and q("SELECT id FROM reminder WHERE batch_id=? AND done_on IS NULL", bid)
+    assert c.post(f"/batch/{bid}/bottling", data={**form, "new": "26"}).status_code == 400
+    c.post(f"/batch/{bid}/bottling", data={**form, "cork_inv": ids["Corks #9"]})
+    after = stock()
+    assert after["Wine bottle"] == before["Wine bottle"] - 3 and after["Corks #9"] == before["Corks #9"] - 25
+    b = main.get_batch(con, bid)
+    assert (b["status"], b["bottles"], b["bottle_date"]) == ("bottled", 25, main.date.today().isoformat())
+    assert [r[0] for r in q("SELECT note FROM event WHERE batch_id=? AND kind='bottle'", bid)] == ["25 × 750 mL (22 reused)"]
+    assert not q("SELECT id FROM reminder WHERE batch_id=? AND done_on IS NULL", bid)
+    assert not [t for t in c.get("/api/tasks").json() if t.get("reminder") and t["batch_id"] == bid]
+    assert c.post(f"/batch/{bid}/bottling", data=form).status_code == 400  # already bottled
