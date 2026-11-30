@@ -41,6 +41,7 @@ All workloads run in the `apps` namespace unless noted.
 | Deluge stall check | [`apps/deluge-stall-check.yaml`](apps/deluge-stall-check.yaml) | `python:3.12-alpine` | CronJob, every 2h, flags torrents in Deluge's `Error` state or stuck `Downloading` at 0 B/s for 2h+ |
 | Router check | [`apps/router-check.yaml`](apps/router-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, SSHes into the GL.iNet/OpenWrt router: WAN-down is an alert, upgradable `opkg` packages post straight to the digest channel. Needs a `router-ssh-key` Secret (public half authorized on the router) |
 | Case health check | [`apps/case-health-check.yaml`](apps/case-health-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, SSHes into Case (Unraid) to check array state (`mdcmd status`) and `/mnt/user` disk usage. Needs a `case-ssh-key` Secret |
+| Backup restore drill | [`apps/backup-restore-drill.yaml`](apps/backup-restore-drill.yaml) | `python:3.12-alpine` | CronJob, monthly (2nd, 5 AM), restores every SQLite DB from the newest tars and Pi appdata archives and runs `PRAGMA integrity_check`; queues for triage on any problem. Self-test: `scripts/backup-restore-drill-selftest.py` |
 | Argo sync check | [`apps/argo-sync-check.yaml`](apps/argo-sync-check.yaml) | `python:3.12-alpine` | CronJob, every 15 min, reads `Application` status straight off the K8s API and flags anything not `Synced`/`Healthy` — replaces Argo CD's native webhook notifier so this also routes through the bot |
 | Pod health check | [`apps/pod-health-check.yaml`](apps/pod-health-check.yaml) | `python:3.12-alpine` | CronJob, every 15 min, flags CrashLoopBackOff/ImagePullBackOff/OOMKilled/high-restart/stuck-Pending pods cluster-wide. Read-only via the `cluster-health-checker` ClusterRole. Detector only — queues, doesn't triage |
 | Resource pressure check | [`apps/resource-pressure-check.yaml`](apps/resource-pressure-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, checks node CPU/memory (via metrics-server) and DiskPressure/MemoryPressure conditions, plus Case's NFS export disk usage above 90%. Detector only — queues, doesn't triage |
@@ -136,7 +137,10 @@ Every detector is symmetric: find a problem or don't, and if so, write
   `Healthy`, read straight off the K8s API — this is what replaces Argo
   CD's own native webhook notifier, so Argo status also flows through the
   bot instead of a separate integration.
-- The three `*-appdata-backup` CronJobs: queue on backup failure.
+- The two `*-appdata-backup` CronJobs: queue on backup failure.
+- `backup-restore-drill` (monthly): a backup archive that's missing, stale,
+  unreadable, or holds a DB failing `integrity_check`. Optional Kuma push key
+  `backup_restore_drill_url`.
 - `tars-updater-agent`: queues on a `CRITICAL`-severity Trivy finding
   (its weekly update summary is a digest-channel post instead — see above).
 

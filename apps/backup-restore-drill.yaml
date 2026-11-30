@@ -1,0 +1,169 @@
+# Monthly proof that the nightly appdata backups actually restore. Streams the
+# newest tars and Pi archives end to end, restores every SQLite DB (with its
+# WAL) into scratch space and runs PRAGMA integrity_check, and requires HA,
+# mead, Uptime Kuma and adsb-tools DBs with rows in them. Backups are mounted
+# read-only. Problems go to the triage queue; a pass pings Uptime Kuma.
+# Self-test (fake good/corrupt/missing/stale archives):
+#   python3 scripts/backup-restore-drill-selftest.py  (Python 3.11.4+)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-restore-drill-script
+  namespace: apps
+data:
+  check.py: |
+    import glob
+    import os
+    import shutil
+    import sqlite3
+    import tarfile
+    import tempfile
+    import time
+    import urllib.request
+    from datetime import datetime
+
+    BACKUP_ROOT = os.environ.get("BACKUP_ROOT", "/backups")
+    QUEUE_DIR = os.environ.get("QUEUE_DIR", "/queue/.tars-triage-queue")
+    MAX_AGE_H = 48
+    DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+    # Each archive must contain these, and each must have rows in its table.
+    REQUIRED = {
+        "tars_k8s_appdata": {"home-assistant_v2.db": "states", "mead.db": "reading"},
+        "pi_k8s_appdata": {"kuma.db": "heartbeat", "adsb_tools.db": "sightings"},
+    }
+
+
+    def drill(set_name, required):
+        """Restore every SQLite DB (plus its WAL) from the newest archive and check it."""
+        problems = []
+        archives = sorted(glob.glob(f"{BACKUP_ROOT}/{set_name}/backup_*.tar.gz"), key=os.path.getmtime)
+        if not archives:
+            return [f"{set_name}: no backup archives found"]
+        newest = archives[-1]
+        name = os.path.basename(newest)
+        age_h = (time.time() - os.path.getmtime(newest)) / 3600
+        if age_h > MAX_AGE_H:
+            problems.append(f"{set_name}: newest archive {name} is {age_h:.0f}h old")
+
+        tmp = tempfile.mkdtemp(prefix="drill-")
+        try:
+            dbs = []
+            try:
+                with tarfile.open(newest, "r|gz") as tar:  # stream: reads the whole archive end to end
+                    for m in tar:
+                        base = m.name.removesuffix("-wal")
+                        if m.isfile() and base.endswith(DB_SUFFIXES):
+                            tar.extract(m, tmp, filter="data")
+                            if base == m.name:
+                                dbs.append(m.name)
+            except (tarfile.TarError, OSError, EOFError) as e:
+                return problems + [f"{set_name}: {name} is unreadable: {e}"]
+
+            found = {os.path.basename(d): d for d in dbs}
+            for db_name in required:
+                if db_name not in found:
+                    problems.append(f"{set_name}: {name} has no {db_name}")
+
+            for rel in dbs:
+                label = f"{set_name}: {rel.split('_apps_', 1)[-1]}"
+                try:
+                    con = sqlite3.connect(os.path.join(tmp, rel))  # read-write so the WAL is replayed, like a real restore
+                    result = con.execute("PRAGMA integrity_check").fetchone()[0]
+                    if result != "ok":
+                        problems.append(f"{label} failed integrity_check: {result[:150]}")
+                    table = required.get(os.path.basename(rel))
+                    if table and con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0:
+                        problems.append(f"{label} has an empty `{table}` table")
+                    con.close()
+                except sqlite3.Error as e:
+                    problems.append(f"{label} won't open: {e}")
+            print(f"{set_name}: checked {len(dbs)} DBs in {name}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return problems
+
+
+    def main():
+        findings = []
+        for set_name, required in REQUIRED.items():
+            findings += drill(set_name, required)
+
+        if findings:
+            print(f"Restore drill found {len(findings)} problem(s), queuing for triage.")
+            os.makedirs(QUEUE_DIR, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+            with open(f"{QUEUE_DIR}/backup-restore-drill-{stamp}.txt", "w") as f:
+                f.write("\n".join(f"- {p}" for p in findings))
+            return  # exit 0 like the other checks: the queue file is the alert, a failed Job would double-alert
+
+        print("Restore drill passed.")
+        if os.environ.get("KUMA_PUSH_URL"):
+            try:
+                urllib.request.urlopen(os.environ["KUMA_PUSH_URL"], timeout=15)
+            except OSError as e:
+                print(f"Kuma push failed: {e}")
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup-restore-drill
+  namespace: apps
+spec:
+  # 2nd of the month, after both 03:00/03:30 backups.
+  schedule: "0 5 2 * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: backup-restore-drill
+            image: python:3.12-alpine
+            command: ["python", "/scripts/check.py"]
+            env:
+            - name: BACKUP_ROOT
+              value: /backups
+            - name: TMPDIR
+              value: /work
+            - name: KUMA_PUSH_URL
+              valueFrom:
+                secretKeyRef:
+                  name: uptime-kuma-push
+                  key: backup_restore_drill_url
+                  optional: true
+            resources:
+              requests:
+                cpu: 100m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+            volumeMounts:
+            - name: script
+              mountPath: /scripts
+            - name: work
+              mountPath: /work
+            - name: nfs
+              mountPath: /backups
+              readOnly: true
+            - name: nfs
+              mountPath: /queue
+          volumes:
+          - name: script
+            configMap:
+              name: backup-restore-drill-script
+          # Restored DBs total ~850 MB today (lidarr.db alone is ~530 MB).
+          - name: work
+            emptyDir:
+              sizeLimit: 3Gi
+          - name: nfs
+            persistentVolumeClaim:
+              claimName: nfs-media-pvc
