@@ -1,0 +1,81 @@
+# Kavita: web ebook reader + OPDS + KOReader progress sync over the family Calibre
+# libraries (Ethan / Mom / Sam) on Case's Ebooks share, mounted read-only over NFS
+# (exported to tars only: 192.168.8.103(ro)). Calibre stays the source of truth;
+# calibre-opds on Case keeps serving its own OPDS on :8083. kavita.db lives on the
+# config PVC, so the nightly backup and the restore drill cover it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kavita-config-pvc
+  namespace: apps
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kavita
+  namespace: apps
+  labels:
+    app: kavita
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kavita
+  template:
+    metadata:
+      labels:
+        app: kavita
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: tars
+      containers:
+        - name: kavita
+          image: jvmilazz0/kavita:latest@sha256:31181a32f0dda73cae68721867028a7253d57881b58bea5754cd9e578e75421a  # v0.9.1.4
+          env:
+            - name: TZ
+              value: America/New_York
+          ports:
+            - containerPort: 5000
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /kavita/config
+            - name: books
+              mountPath: /books
+              readOnly: true
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: kavita-config-pvc
+        - name: books
+          nfs:
+            server: 192.168.8.152
+            path: /mnt/user/Ebooks
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kavita-svc
+  namespace: apps
+spec:
+  type: LoadBalancer
+  selector:
+    app: kavita
+  ports:
+    - port: 5000
+      targetPort: 5000
