@@ -10,7 +10,7 @@ Single-user web app on Tars for tracking past, current and planned mead batches 
 |---|---|
 | Location | `tars/apps/mead/` (the `ehulle117/homebrew` repo stays unused) |
 | Stack | FastAPI, built-in `sqlite3`, Jinja templates, Chart.js from CDN |
-| Readings | Hydrometer, entered by hand (no refractometer, Tilt or iSpindel) |
+| Readings | Hydrometer by hand (Discord reply or web form), or an iSpindel posting to `/api/ispindel` (see docs/mead-ispindel.md) |
 | Data | Starts empty except for the seeded wiki recipes; no import |
 | Units | US (gal, lb, °F); metric weights and volumes convert on entry |
 | Access | LAN only, no login, same as the other Tars apps |
@@ -133,7 +133,7 @@ Single-user web app on Tars for tracking past, current and planned mead batches 
 
 ## Not doing (add when needed)
 - Login: add it if the app is ever exposed beyond the LAN.
-- Hydrometer import (Tilt/iSpindel): add it if you buy one.
+- Hydrometer import: iSpindel done (`/api/ispindel`, `/devices`); Tilt not supported.
 - Photos: add them if tasting notes need pictures.
 - Carbonation calculator: add it when you brew the Sparkling Hydromel.
 - Archive filters: add them once there are enough batches to need them.

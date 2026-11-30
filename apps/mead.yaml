@@ -11,7 +11,6 @@ spec:
     requests:
       storage: 1Gi
 ---
-apiVersion: apps/v1
 # Tailscale access for people off the LAN (Gabe): a sidecar joins the tailnet as
 # its own device, `homebrew`, and that one device is shared. See
 # docs/mead-tailscale.md for the auth-key secret, the grant and the share.

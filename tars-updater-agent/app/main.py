@@ -17,9 +17,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 def queue_for_triage(source, text):
-    # pod-health-check drains this alongside its own findings and runs it
-    # through Claude/gh triage - this service can't co-locate with the
-    # Claude config PVC, so it just drops a file here instead.
+    # tars-alerts drains this queue and posts each finding to Discord.
     queue_dir = "/queue/.tars-triage-queue"
     os.makedirs(queue_dir, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -42,9 +40,9 @@ def daily_job():
                 new_criticals.append(v)
                 mark_cve_reported(v["cve_id"], v["target"])
                 
-    # 2. Queue for Claude triage if necessary - pod-health-check drains this
-    # and posts the triaged result to Discord (UPDATER_AGENT_CHANNEL_ID via
-    # the Tars bot). No direct alert here; the queue IS the alert path.
+    # 2. Queue for alerting if necessary - tars-alerts drains this
+    # and posts it to the alerts channel via the Tars bot. No direct alert
+    # here; the queue IS the alert path.
     if new_criticals:
         logger.warning(f"Found {len(new_criticals)} new critical vulnerabilities. Queuing for triage.")
         lines = [f"New critical CVE: {v['cve_id']} in {v['target']}" for v in new_criticals]
