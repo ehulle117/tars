@@ -1,0 +1,91 @@
+# Tailscale subnet router: lets my own tailnet devices reach *.case.local and
+# *.tars.local from anywhere. It advertises only two LAN addresses, not the /24:
+#   192.168.8.1/32    router: DNS for case.local / tars.local (split DNS in the admin console)
+#   192.168.8.250/32  Nginx Proxy Manager: every *.case.local / *.tars.local name lands here
+# Userspace mode (containerboot's default) needs no NET_ADMIN or host networking.
+# Setup and the policy grant are in docs/tailscale-router.md. Shared-in users (Gabe)
+# never get subnet routes; they only see devices shared with them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tailscale-router
+  namespace: apps
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tailscale-router
+  namespace: apps
+rules:
+  # containerboot keeps node state in its own Secret: create it once, then only
+  # touch that one (mead's sidecar Role can read every Secret; this one can't).
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["tailscale-router-state"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tailscale-router
+  namespace: apps
+subjects:
+  - kind: ServiceAccount
+    name: tailscale-router
+    namespace: apps
+roleRef:
+  kind: Role
+  name: tailscale-router
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tailscale-router
+  namespace: apps
+  labels:
+    app: tailscale-router
+spec:
+  replicas: 1  # one node identity; a second replica would fight over the state Secret
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: tailscale-router
+  template:
+    metadata:
+      labels:
+        app: tailscale-router
+    spec:
+      serviceAccountName: tailscale-router
+      nodeSelector:
+        kubernetes.io/hostname: tars
+      containers:
+        - name: tailscale
+          image: ghcr.io/tailscale/tailscale:v1.104.1
+          env:
+            - name: TS_AUTHKEY
+              valueFrom:
+                secretKeyRef:
+                  name: tailscale-router-auth
+                  key: TS_AUTHKEY
+            - name: TS_KUBE_SECRET
+              value: tailscale-router-state
+            - name: TS_HOSTNAME
+              value: tars-router
+            - name: TS_USERSPACE
+              value: "true"
+            - name: TS_ROUTES
+              value: "192.168.8.1/32,192.168.8.250/32"
+            # tag:homelab-router needs a tagOwners entry (docs/tailscale-router.md).
+            - name: TS_EXTRA_ARGS
+              value: "--advertise-tags=tag:homelab-router"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
