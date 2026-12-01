@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks apps/network-policies.yaml and the deluge Service split behave as
+# Checks apps/network-policies.yaml and the qbittorrent Service split behave as
 # intended. Run from a machine on the LAN with kubectl access, after Argo has
 # synced. Every line should say "ok".
 set -u
@@ -14,19 +14,18 @@ tcp() { curl -s -o /dev/null -m 5 "http://$1/"; }
 
 # LAN -> LoadBalancer services still work (trusted and untrusted targets)
 expect open   "LAN -> sonarr :8989"          tcp 192.168.8.103:8989
-expect open   "LAN -> deluge web :8112"      tcp 192.168.8.103:8112
+expect open   "LAN -> qbittorrent web :8090" tcp 192.168.8.103:8090
 expect open   "LAN -> mead :8770"            tcp 192.168.8.103:8770
 expect open   "LAN -> NPM sonarr.tars.local" curl -sf -o /dev/null -m 5 -H "Host: sonarr.tars.local" http://192.168.8.250/
-# Deluge's daemon and Privoxy are no longer on the LAN
-expect closed "LAN -> deluge daemon :58846"  nc -z -w 3 192.168.8.103 58846
-expect closed "LAN -> privoxy :8118"         nc -z -w 3 192.168.8.103 8118
+# Gluetun's HTTP proxy is cluster-only, not on the LAN
+expect closed "LAN -> gluetun proxy :8888"   nc -z -w 3 192.168.8.103 8888
 
 # Trusted pods -> untrusted pods still work
-expect open   "sonarr -> deluge-svc:8112"       from sonarr curl -s -o /dev/null -m 5 http://deluge-svc:8112/
+expect open   "sonarr -> qbittorrent-svc:8090"  from sonarr curl -s -o /dev/null -m 5 http://qbittorrent-svc:8090/
 expect open   "prowlarr -> flaresolverr-svc"    from prowlarr curl -s -o /dev/null -m 5 http://flaresolverr-svc:8191/
 
 # Untrusted pods can't reach other pods or the LAN, but can reach the internet
-# (deluge's own VPN firewall already blocks the LAN, so flaresolverr is the
+# (Gluetun's own firewall already blocks qbittorrent from the LAN, so flaresolverr is the
 # meaningful test here)
 expect closed "flaresolverr -> sonarr-svc:8989" from flaresolverr curl -s -o /dev/null -m 5 http://sonarr-svc:8989/
 expect closed "flaresolverr -> router"          from flaresolverr curl -s -o /dev/null -m 5 http://192.168.8.1/

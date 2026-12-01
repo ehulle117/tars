@@ -1,6 +1,5 @@
-# qBittorrent behind a Gluetun VPN sidecar - replacement for deluge.yaml
-# (binhex arch-delugevpn). Phase 1 of the migration: runs alongside Deluge,
-# nothing points at it yet.
+# qBittorrent behind a Gluetun VPN sidecar - replaced Deluge (binhex
+# arch-delugevpn), which was removed 2026-12-01.
 #
 # Why Gluetun: binhex's VPN scripts broke when PIA renamed its servers
 # (*.privacy.network -> *.pvt.site, 2026-11-20) and Deluge never started
@@ -8,10 +7,27 @@
 # (UPDATER_PERIOD), handles PIA port forwarding itself, and pushes the
 # forwarded port into qBittorrent.
 #
-# Layout matches Deluge so the *arr imports need no path mappings: same
+# Layout kept from Deluge so the *arr imports need no path mappings:
 # deluge-downloads-pvc at /downloads, completed torrents in
-# /downloads/complete/<category>, in-progress in /downloads/qbit-incomplete
-# (kept apart from Deluge's in-progress files while both run).
+# /downloads/complete/<category>, in-progress in /downloads/qbit-incomplete.
+# The PVC keeps its old name - renaming it would mean a new volume. It's
+# defined here now (moved from deluge.yaml); the *arrs mount it too.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: deluge-downloads-pvc
+  namespace: apps
+  annotations:
+    # local-path reclaim policy is Delete: never let Argo prune this volume.
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 750Gi
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -75,7 +91,7 @@ data:
             # Gluetun's kill-switch firewall.
             "Session\\Interface": "tun0",
             "Session\\InterfaceName": "tun0",
-            # Stop seeding after 30 days (replaces deluge-seed-cap).
+            # Stop seeding after 30 days.
             "Session\\GlobalMaxSeedingMinutes": "43200",
             "Session\\ShareLimitAction": "Stop",
         },

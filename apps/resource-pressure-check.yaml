@@ -24,7 +24,7 @@ data:
     CPU_PCT_THRESHOLD = 90
     MEM_PCT_THRESHOLD = 90
     CASE_DISK_PCT_THRESHOLD = 90
-    # Tars's root LV holds Deluge's local downloads/seeding (deluge-downloads-pvc).
+    # Tars's root LV holds qBittorrent's local downloads/seeding (deluge-downloads-pvc).
     # Alert well before kubelet's own DiskPressure eviction (nodefs.available<10%,
     # i.e. ~90% used).
     TARS_DISK_PCT_THRESHOLD = 70
@@ -102,7 +102,7 @@ data:
         if pct >= TARS_DISK_PCT_THRESHOLD:
             issues.append(
                 f"Tars local disk: {pct:.0f}% used, {free / 1e9:.0f} GB free "
-                "(holds Deluge's downloads - check deluge-downloads-pvc / seeding torrents)"
+                "(holds qBittorrent's downloads - check deluge-downloads-pvc / seeding torrents)"
             )
     except Exception as e:
         issues.append(f"couldn't check Tars disk usage: {e}")

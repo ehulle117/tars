@@ -1,9 +1,7 @@
-# qBittorrent port of deluge-local-cleanup (phase 4 of the Deluge migration).
 # Removes a finished movie torrent and its local data as soon as Radarr has
 # imported it at Bluray/Remux/BR-DISK quality, instead of letting it seed for
 # up to 30 days on tars's local disk (the 2026-10-13 DiskPressure outage).
-# Matching rules are unchanged from the Deluge job. Runs alongside
-# deluge-local-cleanup until Deluge is removed.
+# Ported from the old deluge-local-cleanup with the same matching rules.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -104,7 +102,7 @@ metadata:
   name: qbit-local-cleanup
   namespace: apps
 spec:
-  # Hourly: the 6h spacing on deluge-local-cleanup was to dodge Deluge's
+  # Hourly: the old Deluge job ran every 6h to dodge Deluge's
   # torrent-handle wedges, which qBittorrent doesn't have.
   schedule: "20 * * * *"
   concurrencyPolicy: Forbid

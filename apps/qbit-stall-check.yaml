@@ -1,7 +1,6 @@
-# qBittorrent port of deluge-stall-check (phase 4 of the Deluge migration).
-# Same thresholds and alert format: report torrents stalled 2h+ or errored,
-# and remove ones stalled 72h+ so the *arrs search for another release
-# (tars#81). Runs alongside deluge-stall-check until Deluge is removed.
+# Reports torrents stalled 2h+ or errored, and removes ones stalled 72h+ so
+# the *arrs search for another release (tars#81). Ported from the old
+# deluge-stall-check.
 apiVersion: v1
 kind: ConfigMap
 metadata:

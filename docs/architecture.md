@@ -14,7 +14,7 @@ flowchart TB
         subgraph appsns["namespace: apps"]
             homarr["Homarr\n(dashboard)"]
             arrstack["*arr stack\nSonarr / Radarr / Lidarr / Readarr\nProwlarr / Overseerr / Fetcharr"]
-            deluge["Deluge\n(+ FlareSolverr)"]
+            qbit["qBittorrent + Gluetun VPN\n(+ FlareSolverr)"]
             arm["ARM\n(disc ripper, needs /dev/sr0)"]
             kuma["Uptime Kuma"]
             updater["tars-updater-agent\n(Trivy scans, update digest)"]
@@ -30,7 +30,7 @@ flowchart TB
     argocd -->|applies manifests| appsns
 
     arrstack -->|ReadWriteMany PVC\nnfs-media| nfs
-    deluge -->|ReadWriteMany PVC\nnfs-media| nfs
+    qbit -->|ReadWriteMany PVC\nnfs-media| nfs
     arm -->|ReadWriteMany PVC\nnfs-media| nfs
 
     updater -->|weekly digest| discordbot["Discord\n(Tars bot)"]
@@ -62,7 +62,7 @@ sequenceDiagram
   by the daily `tars-appdata-backup` CronJob ([`apps/backup-cronjob.yaml`](../apps/backup-cronjob.yaml)).
 - **Media** (`nfs-media-pvc`, `ReadWriteMany`): NFS export from Case at
   `192.168.8.152:/mnt/user/data`, mounted into every media-handling app
-  (Sonarr/Radarr/Lidarr/Readarr/Deluge/ARM). Backup of this data is Case's
+  (Sonarr/Radarr/Lidarr/Readarr/qBittorrent/ARM). Backup of this data is Case's
   responsibility, not this repo's.
 
 ## Notable design choices

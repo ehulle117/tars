@@ -27,7 +27,7 @@ All workloads run in the `apps` namespace unless noted.
 | [Recyclarr](https://recyclarr.dev/) | [`apps/recyclarr.yaml`](apps/recyclarr.yaml) | `ghcr.io/recyclarr/recyclarr` | CronJob, daily 5:20 AM, syncs a minimal TRaSH custom-format set (BR-DISK/LQ/x265-HD blocks, repack scoring) onto existing Radarr/Sonarr profiles. Reuses the `arr-api-keys` Secret |
 | [Prowlarr](https://prowlarr.com/) | [`apps/prowlarr.yaml`](apps/prowlarr.yaml) | `lscr.io/linuxserver/prowlarr` | Indexer manager, feeds the *arr apps |
 | [Overseerr](https://overseerr.dev/) | [`apps/overseerr.yaml`](apps/overseerr.yaml) | `lscr.io/linuxserver/overseerr` | Request front-end for Sonarr/Radarr |
-| [Deluge](https://deluge-torrent.org/) | [`apps/deluge.yaml`](apps/deluge.yaml) | `binhex/arch-delugevpn` | Torrent client (VPN-wrapped) |
+| [qBittorrent](https://www.qbittorrent.org/) | [`apps/qbittorrent.yaml`](apps/qbittorrent.yaml) | `linuxserver/qbittorrent` + `qmcgaw/gluetun` | Torrent client behind a Gluetun PIA VPN sidecar (kill switch, port forwarding). Gluetun's HTTP proxy (:8888) also fronts Prowlarr. Stops seeding after 30 days. Replaced Deluge on 2026-12-01 |
 | [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) | [`apps/flaresolverr.yaml`](apps/flaresolverr.yaml) | `ghcr.io/flaresolverr/flaresolverr` | Cloudflare bypass proxy for Prowlarr indexers |
 | [ARM](https://github.com/automatic-ripping-machine/automatic-ripping-machine) | [`apps/arm.yaml`](apps/arm.yaml) | `automaticrippingmachine/automatic-ripping-machine` | Automatic disc ripping (needs host `/dev/sr0`, privileged) |
 | [Fetcharr](https://github.com/egg82/fetcharr) | [`apps/fetcharr.yaml`](apps/fetcharr.yaml) | `egg82/fetcharr` | Syncs quality profiles/tags across *arr apps |
@@ -38,7 +38,8 @@ All workloads run in the `apps` namespace unless noted.
 | Appdata backup | [`apps/backup-cronjob.yaml`](apps/backup-cronjob.yaml), [`apps/pi-appdata-backup.yaml`](apps/pi-appdata-backup.yaml) | `alpine` | CronJobs, daily (3:00/3:30 AM), copy each node's local-path appdata to Case; queues for triage if a run fails — see "Alerting" below |
 | *arr queue check | [`apps/arr-queue-check.yaml`](apps/arr-queue-check.yaml) | `python:3.12-alpine` | CronJob, daily 8 AM, checks Radarr/Sonarr/Lidarr/Readarr queues for stuck imports (24h+, or immediately for executable/fake releases) and Prowlarr for long-failing indexers; queues a report only when something's actually wrong |
 | Bookshelf junk cleanup | [`apps/bookshelf-junk-cleanup.yaml`](apps/bookshelf-junk-cleanup.yaml) | `python:3.12-alpine` | CronJob, Sundays 6 AM, unmonitors obvious non-book junk (comic issues, box sets, samplers, study guides, coloring books, foreign editions) among Bookshelf books added in the last 8 days that have no file. Logs what it changed; `DRY_RUN=1` previews |
-| Deluge stall check | [`apps/deluge-stall-check.yaml`](apps/deluge-stall-check.yaml) | `python:3.12-alpine` | CronJob, every 2h, flags torrents in Deluge's `Error` state or stuck `Downloading` at 0 B/s for 2h+ |
+| qBittorrent stall check | [`apps/qbit-stall-check.yaml`](apps/qbit-stall-check.yaml) | `python:3.12-alpine` | CronJob, every 2h, flags errored torrents or ones stuck downloading at 0 B/s for 2h+, and removes ones stalled 72h+ so the *arrs search again |
+| qBittorrent local cleanup | [`apps/qbit-local-cleanup.yaml`](apps/qbit-local-cleanup.yaml) | `python:3.12-alpine` | CronJob, hourly, removes finished movie torrents (and their local data) once Radarr has imported them at Bluray/Remux quality, to keep tars's local disk free |
 | Router check | [`apps/router-check.yaml`](apps/router-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, SSHes into the GL.iNet/OpenWrt router: WAN-down is an alert, upgradable `opkg` packages post straight to the digest channel. Needs a `router-ssh-key` Secret (public half authorized on the router) |
 | Case health check | [`apps/case-health-check.yaml`](apps/case-health-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, SSHes into Case (Unraid) to check array state (`mdcmd status`) and `/mnt/user` disk usage. Needs a `case-ssh-key` Secret |
 | Backup restore drill | [`apps/backup-restore-drill.yaml`](apps/backup-restore-drill.yaml) | `python:3.12-alpine` | CronJob, monthly (2nd, 5 AM), restores every SQLite DB from the newest tars and Pi appdata archives and runs `PRAGMA integrity_check`; queues for triage on any problem. Self-test: `scripts/backup-restore-drill-selftest.py` |
@@ -61,7 +62,7 @@ Our own `ghcr.io/ehulle117/*` images are excluded since this repo builds them.
 ## Network policies
 
 [`apps/network-policies.yaml`](apps/network-policies.yaml) isolates the pods
-that handle untrusted input (deluge, flaresolverr, mead,
+that handle untrusted input (qbittorrent, flaresolverr, mead,
 adsb-tools). No other pod accepts connections from them, and they can reach
 only DNS and the public internet: not the LAN, and not other pods. Everything
 else keeps today's behavior. When adding an app like that, add its `app`
@@ -92,7 +93,7 @@ appdata backup CronJob, media on Case is not managed by this repo.
 
 Everything alerting-related is bot-only — no Discord webhooks anywhere in
 this repo — and follows one shape: a small set of **detectors** (one per
-resource: pods, node/Case resource pressure, *arr queues, Deluge, the
+resource: pods, node/Case resource pressure, *arr queues, qBittorrent, the
 router, Case's array, Argo CD sync status, the three appdata backups,
 `tars-updater-agent`'s CVE scan) each just look for a problem and, if they
 find one, drop a text file in a shared queue. One job, **`tars-alerts`**
@@ -121,10 +122,10 @@ Every detector is symmetric: find a problem or don't, and if so, write
   `cluster-health-checker` ClusterRole.
 - `resource-pressure-check` (30 min): node CPU/memory (metrics-server),
   DiskPressure/MemoryPressure conditions, Case's NFS export usage, and
-  Tars's local disk (alert at 70% - Deluge's downloads live there).
+  Tars's local disk (alert at 70% - qBittorrent's downloads live there).
 - `arr-queue-check` (daily 8 AM): stuck *arr imports, long-failing
   Prowlarr indexers.
-- `deluge-stall-check` (2h): torrents in `Error` state or stalled at 0 B/s.
+- `qbit-stall-check` (2h): errored torrents or ones stalled at 0 B/s.
 - `library-leftover-check` (daily 7:30 AM): scene/torrent-named entries at the
   root of the movies/tv/music/ebooks libraries on Case, and `.exe`/`.scr`-style
   files anywhere in them. Tripwire for Deluge's move-completed paths leaking
