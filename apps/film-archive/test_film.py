@@ -91,3 +91,40 @@ def test_roll_upload_and_bad_files(client):
     assert f["status"] == "error"
     assert c.get("/roll/1").status_code == 200 and "x" in c.get("/roll/1/grid").text
     assert c.get("/img/1/jpg/..%2Froll.json").status_code == 404
+
+
+def test_backfill_classifies_old_folders(tmp_path, monkeypatch):
+    import backfill
+    d = tmp_path / "2026" / "2026-04-18"
+    (d / "exports").mkdir(parents=True)
+    for n in ["DSC_1.NEF", "DSC_1.JPG", "DSC_1-2.JPG", "exports/DSC_1.jpg", "DSC_2.NEF", "DSC_3.NEF",
+              "DSC_3-positive.tif", "DSC_3-positive-2.tif", "X_merged.NEFX", "X_merged.jpg", "Y_merged.TIF", "notes.DAT"]:
+        (d / n).write_bytes(b"")
+    os.utime(d / "DSC_3-positive.tif", (1, 1))  # the -2 edit is newer
+    frames, skipped = backfill.plan(d)
+    assert frames["DSC_1"] == {"positive": "exports/DSC_1.jpg", "raw": "DSC_1.NEF", "status": "queued"}
+    assert frames["DSC_2"] == {"raw": "DSC_2.NEF", "status": "queued", "jpg_only": True}
+    assert frames["DSC_3"]["positive"] == "DSC_3-positive-2.tif"
+    assert frames["DSC_3"]["other_edits"] == ["DSC_3-positive.tif"]
+    assert frames["X_merged"]["positive"] == "X_merged.jpg"
+    assert frames["Y_merged"]["status"] == "unsupported"
+    assert sorted(skipped) == ["DSC_1-2.JPG", "DSC_1.JPG"]  # camera JPEGs of the negative
+
+    scans = tmp_path / "2025" / "2025-11-08"
+    scans.mkdir(parents=True)
+    (scans / "img1.tif").write_bytes(b"")
+    (scans / "cam half wink.jpg").write_bytes(b"")
+    (scans / "cam half wink-2.jpg").write_bytes(b"")  # a different picture, not a copy
+    frames, _ = backfill.plan(scans)
+    assert frames == {"img1": {"positive": "img1.tif", "status": "queued"},
+                      "cam_half_wink": {"positive": "cam half wink.jpg", "status": "queued"},
+                      "cam_half_wink-2": {"positive": "cam half wink-2.jpg", "status": "queued"}}
+
+    monkeypatch.setattr(backfill, "FILM_ROOT", tmp_path)
+    import main
+    monkeypatch.setattr(main, "FILM_ROOT", tmp_path)
+    backfill.main(write=False)
+    assert not (d / "roll.json").exists()
+    backfill.main(write=True)
+    assert json.loads((scans / "roll.json").read_text())["id"] == 1  # oldest folder first
+    assert json.loads((d / "roll.json").read_text())["status"] == "archived"

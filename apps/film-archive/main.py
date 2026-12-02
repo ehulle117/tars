@@ -84,13 +84,26 @@ def process(rid, stem):
         film, rot, nocrop = r.get("film", "color"), f.get("rot", 0), f.get("nocrop", False)
     d = r["dir"]
     set_frame(rid, stem, status="processing")
-    pos, info = develop.develop(d / "raw" / f["raw"], film=film, rot=rot, nocrop=nocrop)
     for sub in OUT_DIRS:
         (d / sub).mkdir(exist_ok=True)
-    develop.save(pos, d / "tif" / f"{stem}.tif", d / "jpg" / f"{stem}.jpg", d / "thumbs" / f"{stem}.jpg")
-    flagged = not info["found"] and not nocrop
-    set_frame(rid, stem, status="flagged" if flagged else "done", angle=info["angle"], base=info["base"],
-              msg="frame edges not found: check the crop" if flagged else "")
+    if f.get("positive"):  # a finished positive from before this app (backfill): only needs a thumbnail
+        develop.thumbnail(d / f["positive"], d / "thumbs" / f"{stem}.jpg")
+        set_frame(rid, stem, status="done", msg="")
+    else:
+        pos, info = develop.develop(d / f["raw"], film=film, rot=rot, nocrop=nocrop)
+        tif = None if f.get("jpg_only") else d / "tif" / f"{stem}.tif"
+        develop.save(pos, tif, d / "jpg" / f"{stem}.jpg", d / "thumbs" / f"{stem}.jpg")
+        flagged = not info["found"] and not nocrop
+        set_frame(rid, stem, status="flagged" if flagged else "done", angle=info["angle"], base=info["base"],
+                  msg="frame edges not found: check the crop" if flagged else "")
+    finish_archived(rid)
+
+
+def finish_archived(rid):
+    """An archived roll whose last frame just finished (backfill) gets its contact sheet."""
+    r = get_roll(rid)
+    if r["status"] == "archived" and not any(f.get("status") in ("queued", "processing") for f in r["frames"].values()):
+        contact_sheet(r)
 
 
 def worker():
@@ -172,9 +185,10 @@ def edit_roll(rid: int, stock: str = Form(""), film: str = Form("color"), iso: s
         r.update(stock=stock.strip(), film=film, iso=iso.strip(), push=push.strip(), camera=camera.strip(),
                  lens=lens.strip(), shot=shot, developed=developed, lab=lab.strip(), notes=notes.strip())
         write_roll(r)
-    if redo:  # a different film type means every frame develops differently
-        for stem in r["frames"]:
-            queue_frame(rid, stem)
+    if redo:  # a different film type means every frame develops differently (finished positives stay)
+        for stem, f in r["frames"].items():
+            if f.get("raw") and not f.get("positive"):
+                queue_frame(rid, stem)
     return RedirectResponse(f"/roll/{rid}", 303)
 
 
@@ -191,7 +205,7 @@ def upload(rid: int, file: UploadFile):
     with open(tmp, "wb") as out:
         shutil.copyfileobj(file.file, out, 1 << 20)
     os.replace(tmp, r["dir"] / "raw" / name)
-    set_frame(rid, stem, raw=name)
+    set_frame(rid, stem, raw=f"raw/{name}")
     queue_frame(rid, stem)
     return {"ok": True, "frame": stem}
 
@@ -205,6 +219,9 @@ def frame_action(rid: int, stem: str, action: str):
         f = r["frames"].get(stem)
         if f is None:
             raise HTTPException(404, "no such frame")
+        if f.get("positive") or not f.get("raw"):
+            raise HTTPException(409, "this frame has no raw scan to develop")
+        f.pop("jpg_only", None)  # a redo writes the TIFF too
         if action == "rotate":
             f["rot"] = (f.get("rot", 0) + 1) % 4
         elif action == "nocrop":
@@ -256,10 +273,17 @@ def contact_sheet(r, cols=6, cell=320, pad=8):
 
 @app.get("/img/{rid}/{kind}/{name}")
 def image(rid: int, kind: str, name: str):
-    if kind not in OUT_DIRS + ("contact",) or not re.fullmatch(r"[\w.-]+", name):
+    if kind not in OUT_DIRS + ("contact", "positive") or not re.fullmatch(r"[\w.-]+", name):
         raise HTTPException(404)
-    d = get_roll(rid)["dir"]
-    p = d / "contact.jpg" if kind == "contact" else d / kind / name
+    r = get_roll(rid)
+    d = r["dir"]
+    if kind == "positive":  # name is the frame; its file comes from roll.json and must sit inside the roll
+        rel = r["frames"].get(name, {}).get("positive")
+        p = (d / rel).resolve() if rel else d / "-"
+        if d.resolve() not in p.parents:
+            raise HTTPException(404)
+    else:
+        p = d / "contact.jpg" if kind == "contact" else d / kind / name
     if not p.is_file():
         raise HTTPException(404)
     return FileResponse(p)

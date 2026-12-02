@@ -137,11 +137,31 @@ def develop(path, film="color", rot=0, nocrop=False):
 
 
 def save(pos, tif_path, jpg_path, thumb_path):
-    """16-bit TIFF master, full-size JPEG, small JPEG for the web grid."""
-    tifffile.imwrite(tif_path, (pos * 65535 + 0.5).astype(np.uint16), photometric="rgb", compression="zlib")
+    """16-bit TIFF master (skipped when tif_path is None), full-size JPEG, small JPEG for the web grid."""
+    if tif_path:
+        tifffile.imwrite(tif_path, (pos * 65535 + 0.5).astype(np.uint16), photometric="rgb", compression="zlib")
     pos *= 255
     pos += 0.5
     im = Image.fromarray(pos.astype(np.uint8))
     im.save(jpg_path, quality=92)
+    im.thumbnail((480, 480))
+    im.save(thumb_path, quality=85)
+
+
+def thumbnail(src, thumb_path):
+    """Grid thumbnail of an existing positive (JPEG, or 8/16-bit TIFF from a scanner)."""
+    if str(src).lower().endswith((".tif", ".tiff")):
+        a = tifffile.imread(src)
+        if a.ndim == 3 and a.shape[0] in (3, 4) and a.shape[-1] not in (3, 4):
+            a = np.moveaxis(a, 0, -1)  # planar
+        if a.ndim == 3:
+            a = a[..., :3]
+        if a.dtype != np.uint8:
+            a = (a.astype(np.float32) * (255 / np.iinfo(a.dtype).max) + 0.5).astype(np.uint8)
+        im = Image.fromarray(a)
+    else:
+        im = Image.open(src)
+        im.draft("RGB", (960, 960))  # JPEG: decode at reduced size
+    im = im.convert("RGB")
     im.thumbnail((480, 480))
     im.save(thumb_path, quality=85)
