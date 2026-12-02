@@ -10,14 +10,15 @@ import pathlib, re
 import hashlib, json, os, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 REF = "$1$abcdefgh$m0GEcrVJ/dOCBGom8LzeG."  # openssl passwd -1 -salt abcdefgh test-p@ss
-EXPECTED = hashlib.md5(f"root:{REF}:n1".encode()).hexdigest()
+METHOD = {"m": "sha256"}  # router "hash-method"; the test runs both sha256 (current firmware) and md5 (older)
+def expected(): return hashlib.new(METHOD["m"], f"root:{REF}:n1".encode()).hexdigest()
 state = {"sid": "sid1", "logins": 0, "expire_once": False}
 class Router(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if req["method"] == "challenge": res = {"alg": 1, "salt": "abcdefgh", "nonce": "n1"}
+        if req["method"] == "challenge": res = {"alg": 1, "salt": "abcdefgh", "nonce": "n1", "hash-method": METHOD["m"]}
         else:
-            assert req["params"]["hash"] == EXPECTED, "login hash mismatch"
+            assert req["params"]["hash"] == expected(), "login hash mismatch"
             state["logins"] += 1; state["sid"] = f"sid{state['logins']}"; res = {"sid": state["sid"]}
         b = json.dumps({"result": res}).encode(); self.send_response(200); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a): pass
@@ -49,4 +50,6 @@ assert call("GET", "/control/../control/querylog")[0] == 403
 state["expire_once"] = True
 assert call("GET", "/control/filtering/status")[0] == 200 and state["logins"] == 2, "must re-login once on 401"
 assert call("GET", "/healthz")[0] == 200
+METHOD["m"] = "md5"; state["expire_once"] = True
+assert call("GET", "/control/status")[0] == 200 and state["logins"] == 3, "md5 hash-method (older firmware) must also log in"
 print("ALL BRIDGE TESTS PASSED, logins:", state["logins"])

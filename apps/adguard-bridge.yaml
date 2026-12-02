@@ -50,7 +50,8 @@ data:
     def login():
         c = rpc("challenge", {"username": USER})
         cipher = crypt.crypt(PASSWORD, f"${c['alg']}${c['salt']}$")
-        digest = hashlib.md5(f"{USER}:{cipher}:{c['nonce']}".encode()).hexdigest()
+        # newer firmware asks for sha256 here ("hash-method"); older is md5
+        digest = hashlib.new(c.get("hash-method", "md5"), f"{USER}:{cipher}:{c['nonce']}".encode()).hexdigest()
         return rpc("login", {"username": USER, "hash": digest})["sid"]
 
 
