@@ -255,7 +255,8 @@ def split_page(request: Request, rid: int):
     import split
 
     r = get_roll(rid)
-    todo = [s for s, f in r["frames"].items() if "taken" not in f]
+    # an empty time is re-checked for scanner files: their time is in the name, so that costs nothing
+    todo = [s for s, f in r["frames"].items() if "taken" not in f or (not f["taken"] and split.SCANNER.search(s))]
     if todo:  # read capture times once (outside the lock: a big roll takes a few seconds over NFS)
         times = {s: split.capture_time(r["dir"] / (r["frames"][s].get("raw") or r["frames"][s]["positive"])) for s in todo}
         with lock:

@@ -22,7 +22,7 @@ LAB = re.compile(r"^(\d{8})\d{4}$")
 # strip changes up to ~13x (flatbed); roll changes 21x+ in both. Checked on 2026-09-08 (hand split, 6/6) and by eye
 # on 2025-11-08 (flatbed).
 GAP_NEUTRAL, GAP_WEIGHT = 12, 3
-SCANNER = re.compile(r"img(\d{8})_(\d{6})(\d{2})")  # img20251108_15512585: date, time, hundredths
+SCANNER = re.compile(r"img(\d{8})[_-](\d{6})(\d{2})")  # img20251108_15512585 (img20200130-15441471 on the old scanner)
 
 
 def capture_time(path):

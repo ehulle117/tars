@@ -156,6 +156,7 @@ def test_split_suggests_lab_rolls_and_scanning_pauses():
     _, breaks, gaps = split.suggest(frames)
     assert breaks == firsts
     assert split.capture_time(type("P", (), {"name": "img20251108_15512585.tif"})()) == "2025-11-08T15:51:25.85"
+    assert split.capture_time(type("P", (), {"name": "img20200130-15441471.tif"})()) == "2020-01-30T15:44:14.71"
 
 
 def _scan(rolls, every, strip_pause=None, roll_pause=120, bases=None):
