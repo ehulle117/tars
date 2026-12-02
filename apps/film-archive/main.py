@@ -111,6 +111,7 @@ def process(rid, stem):
         develop.save(pos, tif, d / "jpg" / f"{stem}.jpg", d / "thumbs" / f"{stem}.jpg")
         flagged = not info["found"] and not nocrop
         set_frame(rid, stem, status="flagged" if flagged else "done", angle=info["angle"], base=info["base"],
+                  base_rgb=info["base_rgb"],
                   msg="frame edges not found: check the crop" if flagged else "")
     finish_archived(rid, stem)
 

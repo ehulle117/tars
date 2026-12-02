@@ -129,7 +129,9 @@ def develop(path, film="color", rot=0, nocrop=False):
         info_base = "border"
     del lin
     info = {"found": box is not None, "angle": round(math.degrees(box["angle"]), 3) if box else None,
-            "base": info_base}
+            "base": info_base,
+            # only a real border sample tells the film stock apart; the picture fallback would add noise
+            "base_rgb": [round(float(v), 5) for v in base] if info_base == "border" else None}
     out = invert(img, np.maximum(base, 1e-4), film)
     if rot % 4:
         out = np.ascontiguousarray(np.rot90(out, -(rot % 4)))

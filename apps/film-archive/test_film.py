@@ -158,20 +158,52 @@ def test_split_suggests_lab_rolls_and_scanning_pauses():
     assert split.capture_time(type("P", (), {"name": "img20251108_15512585.tif"})()) == "2025-11-08T15:51:25.85"
 
 
+def _scan(rolls, every, strip_pause=None, roll_pause=120, bases=None):
+    """Frames scanned roll after roll: `every` s apart, a pause between strips of 6 and between rolls."""
+    import datetime
+    t, frames, firsts, n = datetime.datetime(2026, 1, 1), {}, set(), 0
+    for r, count in enumerate(rolls):
+        for i in range(count):
+            if i == 0 and r:
+                t += datetime.timedelta(seconds=roll_pause)
+                firsts.add(f"F{n:04d}")
+            elif i and strip_pause and i % 6 == 0:
+                t += datetime.timedelta(seconds=strip_pause)
+            else:
+                t += datetime.timedelta(seconds=every)
+            frames[f"F{n:04d}"] = {"taken": t.isoformat(), **({"base_rgb": bases[r]} if bases else {})}
+            n += 1
+    return frames, firsts
+
+
+def test_split_flatbed_strips_stay_together():
+    import split
+    # A flatbed: ~35 s a frame, ~4-7 min between strips of 6, ~13 min between rolls.
+    frames, firsts = _scan([36, 36, 36, 36], every=35, strip_pause=300, roll_pause=800)
+    assert split.suggest(frames)[1] == firsts
+
+
+def test_split_film_stock_change_without_a_pause():
+    import split
+    orange, clear = [0.10, 0.086, 0.043], [0.14, 0.21, 0.18]
+    frames, firsts = _scan([36, 36], every=4, roll_pause=4, bases=[orange, clear])
+    assert split.suggest(frames)[1] == firsts
+
+
 def test_split_makes_rolls_and_queued_frames_follow(client):
     c, root = client
     import main
     c.post("/roll", data={"stock": "HP5", "film": "bw", "shot": "2026-09-08"})
     r = main.get_roll(1)
-    r["frames"] = {f"DSC_{i}": {"raw": f"raw/DSC_{i}.NEF", "status": "done", "taken": f"2026-09-08T17:{i:02d}:00"}
-                   for i in (1, 2, 5, 6)}
+    frames, firsts = _scan([36, 36], every=4)
+    r["frames"] = {s: {**f, "raw": f"raw/{s}.NEF", "status": "done"} for s, f in frames.items()}
     main.write_roll(r)
     page = c.get("/roll/1/split").text
-    assert 'value="DSC_5" checked' in page and "2 rolls" in page
-    assert c.post("/roll/1/split", data={"starts": ["DSC_5"]}, follow_redirects=False).status_code == 303
+    assert 'value="F0036" checked' in page and "2 rolls" in page and firsts == {"F0036"}
+    assert c.post("/roll/1/split", data={"starts": ["F0036"]}, follow_redirects=False).status_code == 303
     a, b = main.get_roll(1), main.get_roll(2)
-    assert sorted(a["frames"]) == ["DSC_1", "DSC_2"] and sorted(b["frames"]) == ["DSC_5", "DSC_6"]
+    assert len(a["frames"]) == 36 and sorted(b["frames"])[0] == "F0036" and len(b["frames"]) == 36
     assert b["stock"] == "HP5" and b["split_from"] == 1 and b["file"].name == "roll-002.json"
-    main.set_frame(1, "DSC_6", status="flagged")  # a job queued before the split lands in the new roll
-    assert main.get_roll(2)["frames"]["DSC_6"]["status"] == "flagged" and "DSC_6" not in main.get_roll(1)["frames"]
+    main.set_frame(1, "F0071", status="flagged")  # a job queued before the split lands in the new roll
+    assert main.get_roll(2)["frames"]["F0071"]["status"] == "flagged" and "F0071" not in main.get_roll(1)["frames"]
     assert c.post("/roll/1/split", data={"starts": ["nope"]}).status_code == 400
