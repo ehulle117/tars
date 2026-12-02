@@ -24,7 +24,7 @@ def decode(path):
     return lin, view
 
 
-def find_frame(view, lin_shape):
+def find_frame(view, lin_shape, film="color"):
     """Frame box in full-resolution pixels (None if the edges weren't found) and the film-base pixels
     (row, col index arrays in full resolution; None if no border colour was found either)."""
     small = Image.fromarray(view)
@@ -37,6 +37,13 @@ def find_frame(view, lin_shape):
         mask = f["base_mask"]
     except crop.NoFrame as e:
         box, mask = None, e.base_mask
+        if film != "slide":  # a negative's border is its brightest flat colour: try again looking only there
+            try:
+                f = crop.detect(small, margin=0, bright=True)
+                box = {k: f[k] * s for k in ("cx", "cy", "w", "h")} | {"angle": f["angle"]}
+                mask = f["base_mask"]
+            except crop.NoFrame:
+                pass
     if mask is None or not mask.any():
         return box, None
     ys, xs = np.nonzero(mask)
@@ -108,7 +115,7 @@ TRIM = 0.005  # fraction of the short side cut inside the detected edge, so no b
 def develop(path, film="color", rot=0, nocrop=False):
     """Returns (positive 0..1 float32 HxWx3, info dict). `rot` = extra quarter turns clockwise."""
     lin, view = decode(path)
-    box, base_pts = find_frame(view, lin.shape)
+    box, base_pts = find_frame(view, lin.shape, film)
     del view
     if box and not nocrop:
         g = -2 * TRIM * min(lin.shape[:2])

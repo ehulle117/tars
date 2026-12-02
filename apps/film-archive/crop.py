@@ -39,8 +39,9 @@ def _dist(r, g, b, base):
     return np.abs(r - base[0]) + np.abs(g - base[1]) + np.abs(b - base[2])
 
 
-def detect(rgb, margin=0.01):
-    """rgb: HxWx3 uint8, display-rendered. Returns dict with
+def detect(rgb, margin=0.01, bright=False):
+    """rgb: HxWx3 uint8, display-rendered. bright=True takes the border colour from the brighter half of the
+    scan's edge (for negatives, whose unexposed border is their brightest flat colour). Returns dict with
     angle (radians, clockwise on screen), cx, cy, w, h (pixels of this image), and
     base_mask (HxW bool: film-border pixels, for sampling the film base colour).
     Raises NoFrame."""
@@ -59,7 +60,10 @@ def detect(rgb, margin=0.01):
     ring[:, :ring_w] = ring[:, -ring_w:] = True
     ring[0] = ring[-1] = False
     ring[:, 0] = ring[:, -1] = False
-    scan_base = _mode(R[ring], G[ring], B[ring], lum[ring], flat[ring])
+    pick = ring
+    if bright and (ring & flat).any():  # a thin border can lose the vote to a flat dark sky running to the edge
+        pick = ring & (lum >= np.median(lum[ring & flat]))
+    scan_base = _mode(R[pick], G[pick], B[pick], lum[pick], flat[pick])
     if scan_base is None:
         raise NoFrame("no film border at the scan edges")
 
