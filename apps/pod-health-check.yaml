@@ -59,6 +59,7 @@ data:
     PENDING_MINUTES_THRESHOLD = 15
     RESTART_COUNT_THRESHOLD = 5
     RECENT_RESTART_WINDOW_MINUTES = 24 * 60
+    FAILED_JOB_WINDOW_MINUTES = 60  # runs every 15 min; tars-alerts dedupes repeats
     BAD_WAITING_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "InvalidImageName"}
 
     ctx = ssl.create_default_context(cafile=CA_PATH)
@@ -86,6 +87,16 @@ data:
 
         if phase == "Unknown":
             issues.append(f"`{full}` in Unknown state")
+            continue
+
+        # A CronJob run that exits non-zero leaves a Failed pod and nothing
+        # else notices: only a handful of jobs push a Kuma heartbeat. Kept
+        # pods (failedJobsHistoryLimit) stay Failed, so only recent ones count.
+        if phase == "Failed" and any(o.get("kind") == "Job" for o in pod["metadata"].get("ownerReferences", [])):
+            ends = [cs["state"]["terminated"]["finishedAt"] for cs in pod["status"].get("containerStatuses", [])
+                    if cs.get("state", {}).get("terminated", {}).get("finishedAt")]
+            if ends and minutes_since(max(ends)) <= FAILED_JOB_WINDOW_MINUTES:
+                issues.append(f"`{full}` (CronJob run) failed {minutes_since(max(ends)):.0f}m ago - check its logs")
             continue
 
         # A crashlooping/image-pull-failing pod is always phase=Pending (its

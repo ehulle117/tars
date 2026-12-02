@@ -6,7 +6,7 @@
 #
 # Locked down on purpose, since it holds the router admin password:
 #   - only the four AdGuard calls Homarr's integration makes are forwarded;
-#   - ClusterIP only, and the NetworkPolicy below admits Homarr pods alone
+#   - ClusterIP only, and the NetworkPolicy below admits only Homarr and Uptime Kuma
 #     (adguard-bridge is excluded from allow-ingress-from-trusted).
 #
 # Secret (created out-of-band, never committed):
@@ -183,6 +183,10 @@ spec:
         - podSelector:
             matchLabels:
               app: homarr
+        # Kuma polls GET /control/status so a broken router login alerts
+        - podSelector:
+            matchLabels:
+              app: uptime-kuma
         # kubelet readiness probes come from each node's cni0/flannel.1 address
         - ipBlock:
             cidr: 10.42.0.0/31

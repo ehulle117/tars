@@ -29,7 +29,7 @@ metadata:
   namespace: apps
 spec:
   # adguard-bridge holds the router admin password, so it is left out here
-  # and admits Homarr only (its own policy in adguard-bridge.yaml).
+  # and admits Homarr and Uptime Kuma only (its own policy in adguard-bridge.yaml).
   podSelector:
     matchExpressions:
       - key: app
