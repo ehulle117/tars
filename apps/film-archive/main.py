@@ -32,11 +32,12 @@ tpl = Jinja2Templates(directory=Path(__file__).parent / "templates")
 # ---- rolls on disk ----
 
 def all_rolls():
-    """Every roll, newest first. ponytail: reads every roll.json per request; fine to ~1000 rolls."""
+    """Every roll, newest first. A folder holds roll.json, plus roll-NNN.json for each roll split off it.
+    ponytail: reads every roll file per request; fine to ~1000 rolls."""
     rolls = []
-    for p in FILM_ROOT.glob("*/*/roll.json"):
+    for p in FILM_ROOT.glob("*/*/roll*.json"):
         r = json.loads(p.read_text())
-        r["dir"] = p.parent
+        r["dir"], r["file"] = p.parent, p
         rolls.append(r)
     return sorted(rolls, key=lambda r: r["id"], reverse=True)
 
@@ -49,19 +50,34 @@ def get_roll(rid):
 
 
 def write_roll(r):
-    """Atomic: a crash mid-write never leaves a half roll.json."""
-    d = r["dir"]
-    data = {k: v for k, v in r.items() if k != "dir"}
-    tmp = d / "roll.json.tmp"
+    """Atomic: a crash mid-write never leaves a half roll file."""
+    f = r.get("file") or r["dir"] / "roll.json"
+    data = {k: v for k, v in r.items() if k not in ("dir", "file")}
+    tmp = f.with_name(f.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2))
-    os.replace(tmp, d / "roll.json")
+    os.replace(tmp, f)
+
+
+def owner(rid, stem):
+    """The roll holding a frame. Usually `rid`, but a split may have moved the frame to a roll beside it
+    while it waited in the worker queue."""
+    r = get_roll(rid)
+    if stem not in r["frames"]:
+        for o in all_rolls():
+            if o["dir"] == r["dir"] and stem in o["frames"]:
+                return o
+    return r
 
 
 def set_frame(rid, stem, **fields):
     with lock:
-        r = get_roll(rid)
+        r = owner(rid, stem)
         r["frames"].setdefault(stem, {}).update(fields)
         write_roll(r)
+
+
+def contact_path(r):
+    return r["dir"] / ("contact.jpg" if r["file"].name == "roll.json" else f"contact-{r['id']:03d}.jpg")
 
 
 def queue_frame(rid, stem):
@@ -79,7 +95,7 @@ def process(rid, stem):
     import develop  # heavy imports (rawpy/numpy) stay out of the request path's startup
 
     with lock:
-        r = get_roll(rid)
+        r = owner(rid, stem)
         f = r["frames"][stem]
         film, rot, nocrop = r.get("film", "color"), f.get("rot", 0), f.get("nocrop", False)
     d = r["dir"]
@@ -96,12 +112,12 @@ def process(rid, stem):
         flagged = not info["found"] and not nocrop
         set_frame(rid, stem, status="flagged" if flagged else "done", angle=info["angle"], base=info["base"],
                   msg="frame edges not found: check the crop" if flagged else "")
-    finish_archived(rid)
+    finish_archived(rid, stem)
 
 
-def finish_archived(rid):
+def finish_archived(rid, stem):
     """An archived roll whose last frame just finished (backfill) gets its contact sheet."""
-    r = get_roll(rid)
+    r = owner(rid, stem)
     if r["status"] == "archived" and not any(f.get("status") in ("queued", "processing") for f in r["frames"].values()):
         contact_sheet(r)
 
@@ -233,6 +249,67 @@ def frame_action(rid: int, stem: str, action: str):
     return RedirectResponse(f"/roll/{rid}#{stem}", 303)
 
 
+@app.get("/roll/{rid}/split", response_class=HTMLResponse)
+def split_page(request: Request, rid: int):
+    import split
+
+    r = get_roll(rid)
+    todo = [s for s, f in r["frames"].items() if "taken" not in f]
+    if todo:  # read capture times once (outside the lock: a big roll takes a few seconds over NFS)
+        times = {s: split.capture_time(r["dir"] / (r["frames"][s].get("raw") or r["frames"][s]["positive"])) for s in todo}
+        with lock:
+            r = get_roll(rid)
+            for s, t in times.items():
+                if s in r["frames"]:
+                    r["frames"][s]["taken"] = t
+            write_roll(r)
+    stems, breaks, gaps = split.suggest(r["frames"])
+    sizes, n = [], 0
+    for s in stems:
+        if s in breaks:
+            sizes.append(n)
+            n = 0
+        n += 1
+    sizes.append(n)
+    return tpl.TemplateResponse(request, "split.html", {"r": r, "stems": stems, "breaks": breaks, "gaps": gaps,
+                                                        "sizes": sizes, "untimed": sum(not r["frames"][s].get("taken") for s in stems)})
+
+
+@app.post("/roll/{rid}/split")
+def do_split(rid: int, starts: list[str] = Form(default=[])):
+    """Each ticked frame starts a new roll. The first group stays in this roll; each later one becomes a new
+    roll in the same folder (roll-NNN.json) with this roll's details. Files don't move."""
+    import split
+
+    with lock:
+        r = get_roll(rid)
+        stems, _, _ = split.suggest(r["frames"])
+        if not set(starts) <= set(stems):
+            raise HTTPException(400, "unknown frame")
+        groups = [[]]
+        for s in stems:
+            if s in starts and groups[-1]:
+                groups.append([])
+            groups[-1].append(s)
+        next_id = max(o["id"] for o in all_rolls()) + 1
+        made = []
+        for g in groups[1:]:
+            nr = {k: v for k, v in r.items() if k not in ("dir", "file", "id", "frames")}
+            nr.update(dir=r["dir"], file=r["dir"] / f"roll-{next_id:03d}.json", id=next_id, split_from=r["id"],
+                      frames={s: r["frames"][s] for s in g})
+            write_roll(nr)  # new rolls first: a crash midway leaves frames in two rolls, never in none
+            made.append(nr)
+            next_id += 1
+        for nr in made:
+            for s in nr["frames"]:
+                del r["frames"][s]
+        write_roll(r)
+    if r["status"] == "archived":
+        for x in [r] + made:
+            contact_sheet(x)
+    return RedirectResponse(f"/roll/{rid}", 303)
+
+
 @app.post("/roll/{rid}/archive")
 def archive(rid: int):
     r = get_roll(rid)
@@ -268,7 +345,7 @@ def contact_sheet(r, cols=6, cell=320, pad=8):
         x, y = pad + (i % cols) * cell, head + (i // cols) * (cell * 2 // 3 + 24)
         sheet.paste(im, (x, y))
         d.text((x, y + cell * 2 // 3 - 4), stem, fill="#bbb")
-    sheet.save(r["dir"] / "contact.jpg", quality=90)
+    sheet.save(contact_path(r), quality=90)
 
 
 @app.get("/img/{rid}/{kind}/{name}")
@@ -283,7 +360,7 @@ def image(rid: int, kind: str, name: str):
         if d.resolve() not in p.parents:
             raise HTTPException(404)
     else:
-        p = d / "contact.jpg" if kind == "contact" else d / kind / name
+        p = contact_path(r) if kind == "contact" else d / kind / name
     if not p.is_file():
         raise HTTPException(404)
     return FileResponse(p)

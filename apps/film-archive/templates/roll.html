@@ -2,7 +2,8 @@
 {% block title %}#{{ '%03d' % r.id }} {{ r.stock }}{% endblock %}
 {% block body %}
 <h1>#{{ '%03d' % r.id }} · {{ r.stock }} <span class="pill {{ r.status }}">{{ r.status }}</span></h1>
-<p class="muted">{{ r.dir.name }}</p>
+<p class="muted">{{ r.dir.name }}{% if r.split_from %} · split from <a href="/roll/{{ r.split_from }}">#{{ '%03d' % r.split_from }}</a>{% endif %}
+  {% if r.frames|length > 1 %} · <a href="/roll/{{ r.id }}/split">Split into rolls…</a>{% endif %}</p>
 
 <form method="post" action="/roll/{{ r.id }}">
   <div class="row">

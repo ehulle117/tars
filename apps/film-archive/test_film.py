@@ -128,3 +128,50 @@ def test_backfill_classifies_old_folders(tmp_path, monkeypatch):
     backfill.main(write=True)
     assert json.loads((scans / "roll.json").read_text())["id"] == 1  # oldest folder first
     assert json.loads((d / "roll.json").read_text())["status"] == "archived"
+
+
+def test_split_suggests_lab_rolls_and_scanning_pauses():
+    import split
+    lab = {f"0005073{r}{f:04d}": {} for r in (6, 7) for f in range(1, 4)}
+    stems, breaks, _ = split.suggest(lab)
+    assert breaks == {"000507370001"}
+
+    # Real scan times from the rolls hand-split in Lightroom (2026-09-08): 7 rolls, 253 frames.
+    rolls = {"Sam 1": ("17:26:34", 29, "17:29:11"), "Sam 2": ("17:31:25", 35, "17:34:58"),
+             "Ethan 1": ("17:37:02", 35, "17:41:02"), "Ethan 2": ("17:43:27", 40, "17:45:34"),
+             "Ethan 3": ("17:47:18", 39, "17:49:30"), "Ethan 4": ("17:50:58", 39, "17:52:45"),
+             "Ethan 5": ("17:54:22", 36, "17:56:20")}
+    import datetime
+    frames, firsts, n = {}, set(), 0
+    for name, (start, count, end) in rolls.items():
+        t0 = datetime.datetime.fromisoformat(f"2026-09-08T{start}")
+        step = (datetime.datetime.fromisoformat(f"2026-09-08T{end}") - t0) / (count - 1)
+        for i in range(count):
+            stem = f"DSC_{n:04d}"
+            frames[stem] = {"taken": (t0 + step * i).isoformat()}
+            if i == 0 and name != "Sam 1":
+                firsts.add(stem)
+            n += 1
+    frames["DSC_9999"] = {"taken": ""}  # no scan time: never causes a break
+    _, breaks, gaps = split.suggest(frames)
+    assert breaks == firsts
+    assert split.capture_time(type("P", (), {"name": "img20251108_15512585.tif"})()) == "2025-11-08T15:51:25.85"
+
+
+def test_split_makes_rolls_and_queued_frames_follow(client):
+    c, root = client
+    import main
+    c.post("/roll", data={"stock": "HP5", "film": "bw", "shot": "2026-09-08"})
+    r = main.get_roll(1)
+    r["frames"] = {f"DSC_{i}": {"raw": f"raw/DSC_{i}.NEF", "status": "done", "taken": f"2026-09-08T17:{i:02d}:00"}
+                   for i in (1, 2, 5, 6)}
+    main.write_roll(r)
+    page = c.get("/roll/1/split").text
+    assert 'value="DSC_5" checked' in page and "2 rolls" in page
+    assert c.post("/roll/1/split", data={"starts": ["DSC_5"]}, follow_redirects=False).status_code == 303
+    a, b = main.get_roll(1), main.get_roll(2)
+    assert sorted(a["frames"]) == ["DSC_1", "DSC_2"] and sorted(b["frames"]) == ["DSC_5", "DSC_6"]
+    assert b["stock"] == "HP5" and b["split_from"] == 1 and b["file"].name == "roll-002.json"
+    main.set_frame(1, "DSC_6", status="flagged")  # a job queued before the split lands in the new roll
+    assert main.get_roll(2)["frames"]["DSC_6"]["status"] == "flagged" and "DSC_6" not in main.get_roll(1)["frames"]
+    assert c.post("/roll/1/split", data={"starts": ["nope"]}).status_code == 400
