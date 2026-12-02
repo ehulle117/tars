@@ -1,5 +1,5 @@
 # Film Archive: upload a roll's camera scans; the app straightens, crops and inverts each frame
-# and files raw + 16-bit TIFF + JPEG + roll.json under pictures/film on Case.
+# and files raw + 16-bit TIFF + JPEG + roll.json under pictures/film on Case (export root mounted at /pictures).
 # Needs the Case `pictures` share exported over NFS to tars (Unraid: Shares > pictures > NFS,
 # Export: Yes, rule `192.168.8.103(rw)`). Rolls live on Case only, so there's no PVC to back up.
 apiVersion: apps/v1
@@ -34,6 +34,8 @@ spec:
           env:
             - name: TZ
               value: "America/New_York"
+            - name: FILM_ROOT
+              value: /pictures/film
           ports:
             - containerPort: 8771
           readinessProbe:
@@ -47,15 +49,17 @@ spec:
             limits:
               memory: 3Gi
           volumeMounts:
-            - name: film
-              mountPath: /film
+            - name: pictures
+              mountPath: /pictures
             - name: tmp # uploads are spooled here before being copied to Case
               mountPath: /tmp
       volumes:
-        - name: film
+        # Mount the export root, not pictures/film: on Unraid user shares only the root has a
+        # stable NFS handle (its fsid); a subfolder mount went stale within seconds.
+        - name: pictures
           nfs:
             server: 192.168.8.152
-            path: /mnt/user/pictures/film
+            path: /mnt/user/pictures
         - name: tmp
           emptyDir:
             sizeLimit: 2Gi
