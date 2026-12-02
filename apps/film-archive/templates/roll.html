@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}#{{ '%03d' % r.id }} {{ r.stock }}{% endblock %}
+{% block body %}
+<h1>#{{ '%03d' % r.id }} · {{ r.stock }} <span class="pill {{ r.status }}">{{ r.status }}</span></h1>
+<p class="muted">{{ r.dir.name }}</p>
+
+<form method="post" action="/roll/{{ r.id }}">
+  <div class="row">
+    <label>Film stock <input name="stock" value="{{ r.stock }}"></label>
+    <label>Type <select name="film">{% for k, v in films.items() %}<option value="{{ k }}" {% if r.film == k %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+    <label>ISO <input name="iso" value="{{ r.iso or '' }}" size="5"></label>
+    <label>Push/pull <input name="push" value="{{ r.push or '' }}" size="5" placeholder="+1"></label>
+    <label>Camera <input name="camera" value="{{ r.camera or '' }}"></label>
+    <label>Lens <input name="lens" value="{{ r.lens or '' }}"></label>
+    <label>Shot <input type="date" name="shot" value="{{ r.shot or '' }}"></label>
+    <label>Developed <input type="date" name="developed" value="{{ r.developed or '' }}"></label>
+    <label>Lab / developer <input name="lab" value="{{ r.lab or '' }}"></label>
+  </div>
+  <label style="margin-top:.75rem">Notes <textarea name="notes" rows="2" style="width:100%">{{ r.notes or '' }}</textarea></label>
+  <div class="row" style="margin-top:.75rem"><button class="primary">Save</button>
+    <span class="muted">Changing the type re-develops every frame.</span></div>
+</form>
+
+{% if r.status == 'open' %}
+<h2>Add scans</h2>
+<div id="drop" tabindex="0" role="button" aria-label="Drop raw scans here or press to choose files"
+     style="border:2px dashed var(--line);border-radius:10px;padding:1.5rem;text-align:center;cursor:pointer">
+  Drop raw scans here, or click to choose
+  <input id="pick" type="file" multiple accept=".nef,.nrw,.cr2,.cr3,.arw,.dng,.raf,.orf,.rw2" hidden>
+</div>
+<ul id="uploads" class="muted" style="list-style:none;padding:0"></ul>
+<form method="post" action="/roll/{{ r.id }}/archive" style="margin-top:1rem"><button>Archive roll (makes contact sheet)</button></form>
+{% else %}
+<p><a href="/img/{{ r.id }}/contact/contact.jpg">Contact sheet</a></p>
+<form method="post" action="/roll/{{ r.id }}/reopen"><button>Reopen roll</button></form>
+{% endif %}
+
+<h2>Frames <span class="muted">{{ r.frames|length }}</span></h2>
+<div id="grid">{% include "grid.html" %}</div>
+
+<script>
+const rid = {{ r.id }}, drop = document.getElementById('drop'), pick = document.getElementById('pick'),
+      list = document.getElementById('uploads'), grid = document.getElementById('grid');
+let pending = 0;
+function refresh() {
+  fetch(`/roll/${rid}/grid`).then(r => r.text()).then(h => { grid.innerHTML = h; });
+}
+// One file per request, one at a time: each frame gets its own progress line.
+async function send(files) {
+  for (const f of files) {
+    const li = document.createElement('li'); li.textContent = `${f.name}: waiting`; list.append(li);
+    await new Promise(done => {
+      const x = new XMLHttpRequest(), fd = new FormData(); fd.append('file', f);
+      x.upload.onprogress = e => { li.textContent = `${f.name}: ${Math.round(100 * e.loaded / e.total)}%`; };
+      x.onload = () => { li.textContent = `${f.name}: ${x.status === 200 ? 'uploaded' : 'failed (' + x.responseText + ')'}`; refresh(); done(); };
+      x.onerror = () => { li.textContent = `${f.name}: failed (network)`; done(); };
+      x.open('POST', `/roll/${rid}/upload`); x.send(fd);
+    });
+  }
+}
+if (drop) {
+  drop.onclick = () => pick.click();
+  drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.click(); } };
+  pick.onchange = () => send([...pick.files]);
+  drop.ondragover = e => { e.preventDefault(); drop.style.borderColor = 'var(--accent)'; };
+  drop.ondragleave = () => { drop.style.borderColor = ''; };
+  drop.ondrop = e => { e.preventDefault(); drop.style.borderColor = ''; send([...e.dataTransfer.files]); };
+}
+// Keep the grid current while frames are developing.
+setInterval(() => { if (grid.querySelector('[data-busy]')) refresh(); }, 3000);
+</script>
+{% endblock %}

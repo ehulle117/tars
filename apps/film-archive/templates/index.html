@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Rolls</h1>
+<form method="post" action="/roll" class="row" style="margin:1rem 0 1.5rem">
+  <label>Film stock <input name="stock" required placeholder="Portra 400"></label>
+  <label>Type <select name="film">{% for k, v in films.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+  <label>Date <input type="date" name="shot" value="{{ today }}"></label>
+  <button class="primary">New roll</button>
+</form>
+<form class="row" style="margin-bottom:1rem">
+  <label>Search <input name="q" value="{{ q }}" placeholder="stock, camera, notes…"></label>
+  <label>Status <select name="status">
+    <option value="">All</option>
+    <option value="open" {% if status == 'open' %}selected{% endif %}>Open</option>
+    <option value="archived" {% if status == 'archived' %}selected{% endif %}>Archived</option>
+  </select></label>
+  <button>Filter</button>
+</form>
+{% if rolls %}
+<table>
+  <thead><tr><th>#</th><th>Stock</th><th>Type</th><th>Date</th><th>Camera</th><th>Frames</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for r in rolls %}
+  <tr>
+    <td><a href="/roll/{{ r.id }}">#{{ '%03d' % r.id }}</a></td>
+    <td>{{ r.stock }}{% if r.iso %} <span class="muted">ISO {{ r.iso }}{% if r.push %} ({{ r.push }}){% endif %}</span>{% endif %}</td>
+    <td>{{ films.get(r.film, r.film) }}</td>
+    <td>{{ r.shot }}</td>
+    <td>{{ r.camera }}</td>
+    <td>{{ r.frames|length }}</td>
+    <td><span class="pill {{ r.status }}">{{ r.status }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p class="muted">No rolls yet.</p>{% endif %}
+{% endblock %}

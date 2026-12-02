@@ -1,0 +1,75 @@
+# Film Archive: upload a roll's camera scans; the app straightens, crops and inverts each frame
+# and files raw + 16-bit TIFF + JPEG + roll.json under pictures/film on Case.
+# Needs the Case `pictures` share exported over NFS to tars (Unraid: Shares > pictures > NFS,
+# Export: Yes, rule `192.168.8.103(rw)`). Rolls live on Case only, so there's no PVC to back up.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: film-archive
+  namespace: apps
+  labels:
+    app: film-archive
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: film-archive
+  strategy:
+    type: Recreate # one worker writing roll.json files
+  template:
+    metadata:
+      labels:
+        app: film-archive
+    spec:
+      # amd64 image; a 24 MP frame peaks around 1.6 GB while developing, too much for the Pi.
+      nodeSelector:
+        kubernetes.io/hostname: tars
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 100
+      containers:
+        - name: film-archive
+          image: ghcr.io/ehulle117/tars-film-archive:main
+          imagePullPolicy: Always
+          env:
+            - name: TZ
+              value: "America/New_York"
+          ports:
+            - containerPort: 8771
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8771
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 3Gi
+          volumeMounts:
+            - name: film
+              mountPath: /film
+            - name: tmp # uploads are spooled here before being copied to Case
+              mountPath: /tmp
+      volumes:
+        - name: film
+          nfs:
+            server: 192.168.8.152
+            path: /mnt/user/pictures/film
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: film-archive-svc
+  namespace: apps
+spec:
+  type: LoadBalancer
+  selector:
+    app: film-archive
+  ports:
+    - protocol: TCP
+      port: 8771
+      targetPort: 8771
