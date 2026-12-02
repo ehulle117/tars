@@ -5,7 +5,7 @@
 <p class="muted">{{ r.dir.name }} · {{ stems|length }} frames in scanning order.
   Suggested: <strong style="color:var(--fg)">{{ sizes|length }} roll{{ 's' if sizes|length > 1 }}</strong> ({{ sizes|join(', ') }} frames).
   {% if untimed %}{{ untimed }} frames have no scan time and are listed by name.{% endif %}</p>
-<p class="muted">Ticked frames start a new roll: a pause of over a minute while scanning, or a new lab roll number.
+<p class="muted">Ticked frames start a new roll. Suggestions come from a new lab roll number, a long pause while scanning, a change of film base colour (a different stock), and rolls of about 24 or 36 frames. Short pauses and same-stock rolls are guesses: check them.
   Tick or untick to move a break. The first roll keeps this roll's number; the others get new numbers with the same details. No files move.</p>
 <style>
   .frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .5rem; }
