@@ -28,7 +28,13 @@ metadata:
   name: allow-ingress-from-trusted
   namespace: apps
 spec:
-  podSelector: {}
+  # adguard-bridge holds the router admin password, so it is left out here
+  # and admits Homarr only (its own policy in adguard-bridge.yaml).
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: NotIn
+        values: [adguard-bridge]
   policyTypes: ["Ingress"]
   ingress:
     - from:

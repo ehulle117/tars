@@ -1,0 +1,191 @@
+# AdGuard Home on the GL.iNet router (GL-MT6000) only accepts the router's own
+# admin session (an `Admin-Token` cookie), not an AdGuard username/password -
+# adding an AdGuard user to its config.yaml breaks DNS. This bridge logs in to
+# the router's /rpc API with the router admin password, then forwards Homarr's
+# AdGuard calls with that session.
+#
+# Locked down on purpose, since it holds the router admin password:
+#   - only the four AdGuard calls Homarr's integration makes are forwarded;
+#   - ClusterIP only, and the NetworkPolicy below admits Homarr pods alone
+#     (adguard-bridge is excluded from allow-ingress-from-trusted).
+#
+# Secret (created out-of-band, never committed):
+#   kubectl -n apps create secret generic adguard-bridge-router \
+#     --from-literal=ROUTER_PASSWORD='...'
+# Homarr integration: AdGuard Home, URL http://adguard-bridge-svc:3000,
+# any username/password (the bridge ignores them).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: adguard-bridge-script
+  namespace: apps
+data:
+  bridge.py: |
+    import crypt, hashlib, json, os, sys, threading, urllib.error, urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    ROUTER = os.environ.get("ROUTER_URL", "http://192.168.8.1")
+    ADGUARD = os.environ.get("ADGUARD_URL", "http://192.168.8.1:3000")
+    USER = os.environ.get("ROUTER_USERNAME", "root")
+    PASSWORD = os.environ["ROUTER_PASSWORD"]
+    ALLOWED = {
+        ("GET", "/control/status"),
+        ("GET", "/control/stats"),
+        ("GET", "/control/filtering/status"),
+        ("POST", "/control/protection"),
+    }
+    _sid, _lock = None, threading.Lock()
+
+
+    def rpc(method, params):
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+        req = urllib.request.Request(f"{ROUTER}/rpc", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            out = json.load(r)
+        if "result" not in out:
+            raise RuntimeError(f"router {method} failed: {out.get('error')}")
+        return out["result"]
+
+
+    def login():
+        c = rpc("challenge", {"username": USER})
+        cipher = crypt.crypt(PASSWORD, f"${c['alg']}${c['salt']}$")
+        digest = hashlib.md5(f"{USER}:{cipher}:{c['nonce']}".encode()).hexdigest()
+        return rpc("login", {"username": USER, "hash": digest})["sid"]
+
+
+    def adguard(method, path, body, sid):
+        req = urllib.request.Request(ADGUARD + path, body, method=method,
+                                     headers={"Cookie": f"Admin-Token={sid}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.headers.get("Content-Type", "application/json"), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle_any(self):
+            global _sid
+            path = self.path.split("?", 1)[0]
+            if path == "/healthz":
+                return self.reply(200, "text/plain", b"ok")
+            if (self.command, path) not in ALLOWED:
+                return self.reply(403, "text/plain", b"not allowed\n")
+            n = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(n) if n else None
+            try:
+                with _lock:
+                    if _sid is None:
+                        _sid = login()
+                    sid = _sid
+                status, ctype, data = adguard(self.command, self.path, body, sid)
+                if status in (401, 403):  # session expired: log in again once
+                    with _lock:
+                        _sid = login()
+                        sid = _sid
+                    status, ctype, data = adguard(self.command, self.path, body, sid)
+            except Exception as e:
+                print(f"error: {e}", file=sys.stderr, flush=True)
+                return self.reply(502, "text/plain", b"router login or AdGuard request failed\n")
+            self.reply(status, ctype, data)
+
+        do_GET = do_POST = handle_any
+
+        def reply(self, status, ctype, data):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, fmt, *args):
+            print(f"{self.command} {self.path} -> {args[1] if len(args) > 1 else ''}", flush=True)
+
+
+    if __name__ == "__main__":
+        ThreadingHTTPServer(("0.0.0.0", 3000), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: adguard-bridge
+  namespace: apps
+  labels:
+    app: adguard-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: adguard-bridge
+  template:
+    metadata:
+      labels:
+        app: adguard-bridge
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: bridge
+          # 3.12 pinned: the stdlib `crypt` module (router login hash) is gone in 3.13.
+          image: python:3.12-alpine
+          command: ["python", "-u", "/app/bridge.py"]
+          ports:
+            - containerPort: 3000
+          envFrom:
+            - secretRef:
+                name: adguard-bridge-router
+          readinessProbe:
+            httpGet: {path: /healthz, port: 3000}
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: script
+              mountPath: /app
+      volumes:
+        - name: script
+          configMap:
+            name: adguard-bridge-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: adguard-bridge-svc
+  namespace: apps
+spec:
+  type: ClusterIP
+  selector:
+    app: adguard-bridge
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: adguard-bridge-ingress
+  namespace: apps
+spec:
+  podSelector:
+    matchLabels:
+      app: adguard-bridge
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: homarr
+        # kubelet readiness probes come from each node's cni0/flannel.1 address
+        - ipBlock:
+            cidr: 10.42.0.0/31
+        - ipBlock:
+            cidr: 10.42.1.0/31
+      ports:
+        - {protocol: TCP, port: 3000}
