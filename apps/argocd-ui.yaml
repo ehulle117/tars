@@ -1,0 +1,32 @@
+# Argo CD web UI on the LAN: http://argocd.tars.local (NPM route -> 192.168.8.103:8085).
+# Argo CD itself is installed by hand (not from this repo); these two objects only
+# expose its existing argocd-server.
+#
+# server.insecure makes argocd-server serve plain HTTP, because NPM serves the
+# case.local/tars.local names over HTTP only; without it the login cookie is
+# marked Secure and logins silently fail over http://.
+# argocd-server reads this ConfigMap only at startup: after changing it, run
+#   kubectl -n argocd rollout restart deploy/argocd-server
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cmd-params-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: argocd-cmd-params-cm
+    app.kubernetes.io/part-of: argocd
+data:
+  server.insecure: "true"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: argocd-server-lan
+  namespace: argocd
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: argocd-server
+  ports:
+    - port: 8085
+      targetPort: 8080
