@@ -219,3 +219,22 @@ def test_thumbnail_of_16bit_scan_tiffs(tmp_path):
         develop.thumbnail(tmp_path / name, tmp_path / "t.jpg")
         im = np.asarray(Image.open(tmp_path / "t.jpg"))
         assert max(im.shape[:2]) == 480 and im[:, :100].min() > 240 and im[:, -100:].max() < 15
+
+
+def test_reprocess_a_backfilled_positive(client, monkeypatch):
+    import backfill
+    c, root = client
+    d = root / "2025" / "2025-08-30"
+    d.mkdir(parents=True)
+    Image.new("RGB", (60, 40), "white").save(d / "img1.jpg")
+    monkeypatch.setattr(backfill, "FILM_ROOT", root)
+    backfill.main(write=True)
+    assert c.post("/roll/1/frame/img1/reprocess").status_code == 409  # archived
+    c.post("/roll/1/reopen")
+    assert c.post("/roll/1/frame/img1/rotate").status_code == 409  # nothing to develop
+    assert c.post("/roll/1/frame/img1/reprocess").status_code == 200
+    for _ in range(50):
+        if json.loads((d / "roll.json").read_text())["frames"]["img1"]["status"] == "done":
+            break
+        time.sleep(0.1)
+    assert (d / "thumbs" / "img1.jpg").exists()
