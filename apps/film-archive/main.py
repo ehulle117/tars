@@ -239,7 +239,9 @@ def frame_action(rid: int, stem: str, action: str):
         f = r["frames"].get(stem)
         if f is None:
             raise HTTPException(404, "no such frame")
-        if f.get("positive") or not f.get("raw"):
+        if action == "reprocess" and f.get("positive"):
+            pass  # a finished positive (backfill) only needs its thumbnail redone
+        elif f.get("positive") or not f.get("raw"):
             raise HTTPException(409, "this frame has no raw scan to develop")
         f.pop("jpg_only", None)  # a redo writes the TIFF too
         if action == "rotate":
