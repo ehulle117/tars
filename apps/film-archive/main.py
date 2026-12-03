@@ -138,10 +138,13 @@ def worker():
 @asynccontextmanager
 async def lifespan(app):
     threading.Thread(target=worker, daemon=True).start()
-    # Frames left queued or half-done by a restart get picked up again.
+    # Frames left queued by a restart get picked up again. One that was mid-processing may be what killed
+    # the app (out of memory), so it waits for a manual reprocess instead of crash-looping the pod.
     for r in all_rolls():
         for stem, f in r["frames"].items():
-            if f.get("status") in ("queued", "processing"):
+            if f.get("status") == "processing":
+                set_frame(r["id"], stem, status="error", msg="interrupted by a restart: reprocess to retry")
+            elif f.get("status") == "queued":
                 jobs.put((r["id"], stem))
     yield
 
