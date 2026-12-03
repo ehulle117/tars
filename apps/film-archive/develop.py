@@ -160,11 +160,16 @@ def save(pos, tif_path, jpg_path, thumb_path):
 def thumbnail(src, thumb_path):
     """Grid thumbnail of an existing positive (JPEG, or 8/16-bit TIFF from a scanner)."""
     if str(src).lower().endswith((".tif", ".tiff")):
-        a = tifffile.imread(src)
+        try:  # flatbed scans are 1-2 GB uncompressed: map the file rather than load it (3Gi pod limit)
+            a = tifffile.memmap(src, mode="r")
+        except ValueError:  # compressed or tiled: has to be decoded in full
+            a = tifffile.imread(src)
         if a.ndim == 3 and a.shape[0] in (3, 4) and a.shape[-1] not in (3, 4):
             a = np.moveaxis(a, 0, -1)  # planar
         if a.ndim == 3:
             a = a[..., :3]
+        step = max(1, max(a.shape[:2]) // 960)
+        a = np.ascontiguousarray(a[::step, ::step])  # only the rows/columns the thumbnail needs
         if a.dtype != np.uint8:
             a = (a.astype(np.float32) * (255 / np.iinfo(a.dtype).max) + 0.5).astype(np.uint8)
         im = Image.fromarray(a)

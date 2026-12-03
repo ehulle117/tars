@@ -4,6 +4,7 @@ import os
 import time
 
 import numpy as np
+import tifffile
 import pytest
 from PIL import Image, ImageDraw
 
@@ -208,3 +209,13 @@ def test_split_makes_rolls_and_queued_frames_follow(client):
     main.set_frame(1, "F0071", status="flagged")  # a job queued before the split lands in the new roll
     assert main.get_roll(2)["frames"]["F0071"]["status"] == "flagged" and "F0071" not in main.get_roll(1)["frames"]
     assert c.post("/roll/1/split", data={"starts": ["nope"]}).status_code == 400
+
+
+def test_thumbnail_of_16bit_scan_tiffs(tmp_path):
+    a = np.zeros((3000, 2000, 3), np.uint16)
+    a[:, :1000] = 65535  # left half white
+    for name, kw in (("flat.tif", {}), ("packed.tif", {"compression": "zlib", "planarconfig": "separate"})):
+        tifffile.imwrite(tmp_path / name, np.moveaxis(a, -1, 0) if kw else a, **kw)
+        develop.thumbnail(tmp_path / name, tmp_path / "t.jpg")
+        im = np.asarray(Image.open(tmp_path / "t.jpg"))
+        assert max(im.shape[:2]) == 480 and im[:, :100].min() > 240 and im[:, -100:].max() < 15
