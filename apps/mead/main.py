@@ -1,11 +1,14 @@
 """Mead log: FastAPI + stdlib sqlite3 + Jinja templates."""
 import csv
 import io
+import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta
 from typing import Optional
 from urllib.parse import quote
@@ -13,6 +16,11 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import JSONResponse
 
 import chem
 import seed
@@ -40,6 +48,10 @@ LOW_BATTERY = 3.5  # volts
 BOTTLE_KINDS = ["drank", "gave away", "broke"]
 PROTOCOLS = {"tosna": "TOSNA (Fermaid-O)", "recipe": "As recipe (no checklist)"}
 WIKI = "https://wiki.meadtools.com/en/"
+# MEAD_TOKENS="Gabe:<token>,Ethan:<token>" -> {token: person}; none set = /mcp and /api/all refuse everyone
+TOKENS = {t.strip(): p.strip() for p, _, t in (x.partition(":") for x in os.environ.get("MEAD_TOKENS", "").split(","))
+          if p.strip() and t.strip()}
+MCP_HOSTS = [h + port for h in ("homebrew.tail94a391.ts.net", "homebrew.case.local", "100.96.7.74") for port in ("", ":*")]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS batch (
@@ -110,7 +122,44 @@ with db() as _c:
     seed.run(_c)
 os.makedirs(UPLOADS, exist_ok=True)
 
-app = FastAPI()
+def caller(auth) -> Optional[str]:
+    """The person an "Authorization: Bearer <token>" header belongs to, or None."""
+    scheme, _, token = (auth or "").partition(" ")
+    token = token.strip().encode() if scheme.lower() == "bearer" else b""
+    return next((p for t, p in TOKENS.items() if secrets.compare_digest(t.encode(), token)), None)
+
+
+class BearerAuth:
+    """ASGI wrapper for /mcp: 401 without a known token, else the person goes in request.state for the tools."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            person = caller(dict(scope["headers"]).get(b"authorization", b"").decode())
+            if person is None:
+                return await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+            scope.setdefault("state", {})["person"] = person
+        await self.app(scope, receive, send)
+
+
+mcp = MCPServer("mead-log", instructions=(
+    "Mead Log: the batches, readings, inventory and shared costs of a home meadery. Call get_everything first and "
+    "use its ids. Volumes are as stated: never infer them from OG. Temperatures in °F, gravity (SG) to 3 decimals. "
+    "Reuse an existing inventory_id when restocking instead of adding a duplicate item. Payer names as in `people`. "
+    "There are no edit or delete tools: mistakes are fixed in the web UI."))
+mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp",
+                                  transport_security=TransportSecuritySettings(allowed_hosts=MCP_HOSTS))
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with mcp.session_manager.run():  # required: /mcp's own app lifespan never runs as a route
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_route("/mcp", BearerAuth(mcp_app), methods=["GET", "POST", "DELETE"])
 tpl = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 
 
@@ -520,37 +569,45 @@ def batch_delete(bid: int):
     return back("/recipes" if b["status"] == "recipe" else "/")
 
 
-@app.post("/batch/{bid}/ingredient")
-async def add_ingredient(bid: int, request: Request):
-    f = await request.form()
+def insert_ingredient(con, bid, f) -> int:
     amount = num(f.get("amount"))
     if amount is None:
         raise HTTPException(400, "amount required")
     ppg = num(f.get("ppg"))
     if ppg is None and f.get("kind") == "honey":
         ppg = chem.HONEY_PPG
+    get_batch(con, bid)
+    return con.execute("INSERT INTO ingredient (batch_id, kind, name, amount, unit, ppg, added_on) VALUES (?,?,?,?,?,?,?)",
+                       (bid, f.get("kind"), f.get("name"), amount, f.get("unit"), ppg, f.get("added_on") or None)).lastrowid
+
+
+@app.post("/batch/{bid}/ingredient")
+async def add_ingredient(bid: int, request: Request):
+    f = await request.form()
     with db() as con:
-        get_batch(con, bid)
-        con.execute("INSERT INTO ingredient (batch_id, kind, name, amount, unit, ppg, added_on) VALUES (?,?,?,?,?,?,?)",
-                    (bid, f.get("kind"), f.get("name"), amount, f.get("unit"), ppg, f.get("added_on") or None))
+        insert_ingredient(con, bid, f)
     return back(f"/batch/{bid}")
+
+
+def insert_reading(con, bid, f, by) -> int:
+    sg = num(f.get("sg"))
+    if sg is None or not 0.980 <= sg <= 1.200:
+        raise HTTPException(400, "SG must be between 0.980 and 1.200")
+    taken_on = f.get("taken_on") or date.today().isoformat()
+    b = get_batch(con, bid)
+    # Pair a same-day hand reading with the iSpindel's current tilt: these pairs are its calibration points.
+    d = con.execute("SELECT angle, last_seen FROM device WHERE name=?", (b["ispindel"],)).fetchone() \
+        if b["ispindel"] and taken_on == date.today().isoformat() else None
+    angle = d["angle"] if d and d["last_seen"] and datetime.now() - datetime.fromisoformat(d["last_seen"]) <= FRESH else None
+    return con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, ph, note, who, angle) VALUES (?,?,?,?,?,?,?,?)",
+                       (bid, taken_on, sg, num(f.get("temp_f")), num(f.get("ph")), f.get("note"), by, angle)).lastrowid
 
 
 @app.post("/batch/{bid}/reading")
 async def add_reading(bid: int, request: Request):
     f = await request.form()
-    sg = num(f.get("sg"))
-    if sg is None or not 0.980 <= sg <= 1.200:
-        raise HTTPException(400, "SG must be between 0.980 and 1.200")
-    taken_on = f.get("taken_on") or date.today().isoformat()
     with db() as con:
-        b = get_batch(con, bid)
-        # Pair a same-day hand reading with the iSpindel's current tilt: these pairs are its calibration points.
-        d = con.execute("SELECT angle, last_seen FROM device WHERE name=?", (b["ispindel"],)).fetchone() \
-            if b["ispindel"] and taken_on == date.today().isoformat() else None
-        angle = d["angle"] if d and d["last_seen"] and datetime.now() - datetime.fromisoformat(d["last_seen"]) <= FRESH else None
-        con.execute("INSERT INTO reading (batch_id, taken_on, sg, temp_f, ph, note, who, angle) VALUES (?,?,?,?,?,?,?,?)",
-                    (bid, taken_on, sg, num(f.get("temp_f")), num(f.get("ph")), f.get("note"), who(request), angle))
+        insert_reading(con, bid, f, who(request))
     return back(f"/batch/{bid}")
 
 
@@ -604,22 +661,35 @@ async def add_reminder(bid: int, request: Request):
     return back(f"/batch/{bid}")
 
 
+def open_reminder(con, bid, rid):
+    r = con.execute("SELECT * FROM reminder WHERE id=? AND batch_id=? AND done_on IS NULL", (rid, bid)).fetchone()
+    if not r:
+        raise HTTPException(404)
+    return r
+
+
+def close_reminder(con, bid, rid, by) -> int:
+    """Close a reminder and log "Done: <task>"; returns the event id."""
+    r = open_reminder(con, bid, rid)
+    today = date.today().isoformat()
+    con.execute("UPDATE reminder SET done_on=? WHERE id=?", (today, rid))
+    return con.execute("INSERT INTO event (batch_id, on_date, kind, note, who) VALUES (?,?,?,?,?)",
+                       (bid, today, "note", f"Done: {r['task']}", by)).lastrowid
+
+
 @app.post("/batch/{bid}/reminder/{rid}/{action}")
 async def reminder_action(bid: int, rid: int, action: str, request: Request):
     """done: close it and log it; later: due again in every_days (1 when unset)."""
     dest = (await request.form()).get("back") or ""
     with db() as con:
-        r = con.execute("SELECT * FROM reminder WHERE id=? AND batch_id=? AND done_on IS NULL", (rid, bid)).fetchone()
-        if not r or action not in ("done", "later"):
+        if action not in ("done", "later"):
             raise HTTPException(404)
-        today = date.today()
         if action == "done":
-            con.execute("UPDATE reminder SET done_on=? WHERE id=?", (today.isoformat(), rid))
-            con.execute("INSERT INTO event (batch_id, on_date, kind, note, who) VALUES (?,?,?,?,?)",
-                        (bid, today.isoformat(), "note", f"Done: {r['task']}", who(request)))
+            close_reminder(con, bid, rid, who(request))
         else:
+            r = open_reminder(con, bid, rid)
             con.execute("UPDATE reminder SET due_on=? WHERE id=?",
-                        ((today + timedelta(days=r["every_days"] or 1)).isoformat(), rid))
+                        ((date.today() + timedelta(days=r["every_days"] or 1)).isoformat(), rid))
     return back(dest if dest.startswith("/") and not dest.startswith("//") else f"/batch/{bid}")
 
 
@@ -642,15 +712,19 @@ def tasks_page(request: Request):
     return tpl.TemplateResponse(request, "tasks.html", {"items": items, "today": date.today()})
 
 
+def insert_event(con, bid, f, by) -> int:
+    rating = num(f.get("rating"))
+    get_batch(con, bid)
+    return con.execute("INSERT INTO event (batch_id, on_date, kind, note, rating, who) VALUES (?,?,?,?,?,?)",
+                       (bid, f.get("on_date") or date.today().isoformat(), f.get("kind"), f.get("note"),
+                        None if rating is None else int(rating), by)).lastrowid
+
+
 @app.post("/batch/{bid}/event")
 async def add_event(bid: int, request: Request):
     f = await request.form()
-    rating = num(f.get("rating"))
     with db() as con:
-        get_batch(con, bid)
-        con.execute("INSERT INTO event (batch_id, on_date, kind, note, rating, who) VALUES (?,?,?,?,?,?)",
-                    (bid, f.get("on_date") or date.today().isoformat(), f.get("kind"), f.get("note"),
-                     None if rating is None else int(rating), who(request)))
+        insert_event(con, bid, f, who(request))
     dest = f.get("back") or ""  # Mark done on the dashboard returns there; only same-site paths
     return back(dest if dest.startswith("/") and not dest.startswith("//") else f"/batch/{bid}")
 
@@ -1001,35 +1075,44 @@ def inventory(request: Request):
         "kinds": INV_KINDS, "units": UNITS, "kind_unit": KIND_UNIT, "editing": "edit" in request.query_params})
 
 
-@app.post("/inventory")
-async def inventory_add(request: Request):
-    f = await request.form()
+def add_stock(con, f) -> int:
     qty, paid = num(f.get("qty")) or 0, num(f.get("paid"))
     if not f.get("name") or qty < 0:
         raise HTTPException(400, "name and a non-negative quantity required")
+    iid = con.execute("INSERT INTO inventory (kind, name, qty, unit, unit_cost, notes) VALUES (?,?,?,?,?,?)",
+                      (f.get("kind"), f["name"], qty, f.get("unit"), paid / qty if paid is not None and qty else None,
+                       f.get("notes"))).lastrowid
+    record_payment(con, f, paid, stock_label(qty, f.get("unit"), f["name"]))
+    return iid
+
+
+@app.post("/inventory")
+async def inventory_add(request: Request):
+    f = await request.form()
     with db() as con:
-        con.execute("INSERT INTO inventory (kind, name, qty, unit, unit_cost, notes) VALUES (?,?,?,?,?,?)",
-                    (f.get("kind"), f["name"], qty, f.get("unit"), paid / qty if paid is not None and qty else None,
-                     f.get("notes")))
-        record_payment(con, f, paid, stock_label(qty, f.get("unit"), f["name"]))
+        add_stock(con, f)
     return back("/inventory")
+
+
+def restock(con, iid, f):
+    """Restock (+delta with what you paid: unit cost becomes the weighted average) or correct the count (-delta)."""
+    delta, paid = num(f.get("delta")), num(f.get("paid"))
+    inv = con.execute("SELECT * FROM inventory WHERE id=?", (iid,)).fetchone()
+    if not inv or delta is None or inv["qty"] + delta < 0:
+        raise HTTPException(400, "can't take out more than what's on hand")
+    cost = inv["unit_cost"]
+    if paid is not None and delta > 0:
+        cost = (inv["qty"] * (cost or paid / delta) + paid) / (inv["qty"] + delta)
+    con.execute("UPDATE inventory SET qty=?, unit_cost=? WHERE id=?", (inv["qty"] + delta, cost, iid))
+    if delta > 0:
+        record_payment(con, f, paid, stock_label(delta, inv["unit"], inv["name"]) + " (restock)")
 
 
 @app.post("/inventory/{iid:int}")  # :int, so /inventory/save isn't taken for an id
 async def inventory_adjust(iid: int, request: Request):
-    """Restock (+qty with what you paid: unit cost becomes the weighted average) or correct the count (-qty)."""
     f = await request.form()
-    delta, paid = num(f.get("delta")), num(f.get("paid"))
     with db() as con:
-        inv = con.execute("SELECT * FROM inventory WHERE id=?", (iid,)).fetchone()
-        if not inv or delta is None or inv["qty"] + delta < 0:
-            raise HTTPException(400, "can't take out more than what's on hand")
-        cost = inv["unit_cost"]
-        if paid is not None and delta > 0:
-            cost = (inv["qty"] * (cost or paid / delta) + paid) / (inv["qty"] + delta)
-        con.execute("UPDATE inventory SET qty=?, unit_cost=? WHERE id=?", (inv["qty"] + delta, cost, iid))
-        if delta > 0:
-            record_payment(con, f, paid, stock_label(delta, inv["unit"], inv["name"]) + " (restock)")
+        restock(con, iid, f)
     return back("/inventory")
 
 
@@ -1082,17 +1165,21 @@ def money(request: Request):
         "editing": "edit" in request.query_params, "today": date.today().isoformat()})
 
 
-@app.post("/money")
-async def money_add(request: Request):
-    f = await request.form()
+def insert_payment(con, f) -> int:
     amount = num(f.get("amount"))
     who, to = (f.get("paid_by") or "").strip(), (f.get("paid_to") or "").strip() or None
     if not who or amount is None or amount <= 0 or not (f.get("item") or to) or who == to:
         raise HTTPException(400, "who paid, what for and a positive amount are required")
+    return con.execute("INSERT INTO payment (paid_on, paid_by, amount, item, paid_to, note) VALUES (?,?,?,?,?,?)",
+                       (f.get("paid_on") or date.today().isoformat(), who, amount,
+                        (f.get("item") or "").strip() or "Paid back", to, f.get("note") or None)).lastrowid
+
+
+@app.post("/money")
+async def money_add(request: Request):
+    f = await request.form()
     with db() as con:
-        con.execute("INSERT INTO payment (paid_on, paid_by, amount, item, paid_to, note) VALUES (?,?,?,?,?,?)",
-                    (f.get("paid_on") or date.today().isoformat(), who, amount,
-                     (f.get("item") or "").strip() or "Paid back", to, f.get("note") or None))
+        insert_payment(con, f)
     return back("/money")
 
 
@@ -1336,6 +1423,42 @@ def api_batch(bid: int):
         return summary(b, stats(con, b))
 
 
+def everything(con) -> dict:
+    """The whole log as plain JSON: every batch (recipes too, by status) with what's derived, tasks, stock, money."""
+    batches = []
+    for b in con.execute("SELECT * FROM batch ORDER BY status = 'recipe', start_date DESC, id DESC").fetchall():
+        s = stats(con, b)
+        plan = plan_rows(con, b, s["ings"], s) if b["status"] in ("planned", "primary") else []
+        batches.append({**dict(b), **summary(b, s), "readings": s["reads"], "ingredients": s["ings"],
+                        "expenses": s["expenses"], "cost": s["cost"], "bottles_out": s["outs"],
+                        "events": con.execute("SELECT * FROM event WHERE batch_id=? ORDER BY on_date, id",
+                                              (b["id"],)).fetchall(),
+                        "reminders": con.execute("SELECT * FROM reminder WHERE batch_id=? AND done_on IS NULL "
+                                                 "ORDER BY due_on, id", (b["id"],)).fetchall(),
+                        "next": s["next"], "due": s["due"], "due_label": s["due_label"], "done_kind": s["done_kind"],
+                        "tosna": s.get("tosna"),
+                        "plan": [{**r, "inv": r["inv"] and {k: r["inv"][k] for k in ("id", "name", "qty", "unit")}}
+                                 for r in plan]})
+    payments = con.execute("SELECT * FROM payment ORDER BY paid_on DESC, id DESC").fetchall()
+    bal, settle = settle_up(payments)
+    out = {"batches": batches, "tasks": api_tasks(),
+           "inventory": con.execute("SELECT * FROM inventory ORDER BY kind, name").fetchall(),
+           "shopping": con.execute("SELECT * FROM shopping WHERE done=0 ORDER BY id").fetchall(),
+           "money": {"payments": payments[:50], "balances": bal, "settle_up": settle}, "people": payers(),
+           "allowed": {"statuses": STATUSES, "events": EVENTS, "kinds": KINDS, "inv_kinds": INV_KINDS, "units": UNITS,
+                       "protocols": list(PROTOCOLS), "n_need": list(chem.N_FACTOR)}}
+    # Rows -> dicts, dates -> ISO strings
+    return json.loads(json.dumps(out, default=lambda o: dict(o) if isinstance(o, sqlite3.Row) else o.isoformat()))
+
+
+@app.get("/api/all")
+def api_all(request: Request):
+    if not caller(request.headers.get("authorization")):
+        raise HTTPException(401, "unauthorized")
+    with db() as con:
+        return everything(con)
+
+
 @app.get("/calc")
 def calc(request: Request):
     q = {k: v for k, v in request.query_params.items() if v != ""}
@@ -1359,3 +1482,173 @@ def calc(request: Request):
         out["error"] = "Check your inputs — numbers only."
     return tpl.TemplateResponse(request, "calc.html", {"q": q, "out": out, "n_needs": list(chem.N_FACTOR),
                                                        "abv": num(q.get("abv"))})
+
+
+# MCP tools (/mcp): reads and adds only; edits and deletes stay in the web UI
+@contextmanager
+def tool_db():
+    """One transaction per tool call; the web routes' 400s and 404s come back as tool errors."""
+    try:
+        with db() as con:
+            yield con
+    except HTTPException as e:
+        raise ToolError("not found: check the id" if e.status_code == 404 else str(e.detail)) from None
+
+
+def person(ctx: Context) -> str:
+    return ctx.request_context.request.state.person
+
+
+def row(con, table, rid) -> dict:
+    return dict(con.execute(f"SELECT * FROM {table} WHERE id=?", (rid,)).fetchone())
+
+
+def iso(field, v):
+    """A tool's date arg: None (today) or YYYY-MM-DD; free text like "Dec 3" would break every page that reads it."""
+    try:
+        return v if v is None else date.fromisoformat(v).isoformat()
+    except (ValueError, TypeError):
+        raise ToolError(f"{field} must be YYYY-MM-DD")
+
+
+def entered_by(note, paid_by, me):
+    """Payments have no who column: say who logged it when it's someone else's money."""
+    return note if paid_by == me else f"{note or ''} (entered by {me})".strip()
+
+
+def batch_summary(con, bid) -> dict:
+    b = get_batch(con, bid)
+    return summary(b, stats(con, b))
+
+
+@mcp.tool()
+def get_everything() -> dict:
+    """Every batch (readings, ingredients, log, reminders, next step, TOSNA doses, plan vs stock), recipes,
+    the task list, inventory, the shopping list, payments and balances, people, and the allowed values."""
+    with tool_db() as con:
+        return everything(con)
+
+
+@mcp.tool(name="add_reading")  # name taken by the web route/helper
+def tool_add_reading(ctx: Context, batch_id: int, sg: float, temp_f: Optional[float] = None, taken_on: Optional[str] = None,
+                ph: Optional[float] = None, note: Optional[str] = None) -> dict:
+    """Log a gravity reading (SG 0.980-1.200, temp in °F, taken_on YYYY-MM-DD, default today).
+    Returns the reading and the batch's fresh summary (next task, ABV)."""
+    with tool_db() as con:
+        rid = insert_reading(con, batch_id, {"sg": sg, "temp_f": temp_f, "taken_on": iso("taken_on", taken_on), "ph": ph,
+                                             "note": note}, person(ctx))
+        return {"reading": row(con, "reading", rid), "batch": batch_summary(con, batch_id)}
+
+
+@mcp.tool()
+def log_event(ctx: Context, batch_id: int, kind: str, note: Optional[str] = None, on_date: Optional[str] = None,
+              rating: Optional[int] = None) -> dict:
+    """Add a log entry. kind: pitch, nutrient, degas, rack, stabilize, backsweeten, bottle, tasting or note.
+    rating 1-5 (tastings). on_date YYYY-MM-DD, default today."""
+    if kind not in EVENTS:
+        raise ToolError(f"kind must be one of {', '.join(EVENTS)}")
+    if rating is not None and not 1 <= rating <= 5:
+        raise ToolError("rating must be 1-5")
+    with tool_db() as con:
+        eid = insert_event(con, batch_id, {"kind": kind, "note": note, "on_date": iso("on_date", on_date), "rating": rating}, person(ctx))
+        return {"event": row(con, "event", eid), "batch": batch_summary(con, batch_id)}
+
+
+@mcp.tool()
+def complete_task(ctx: Context, batch_id: int, reminder_id: Optional[int] = None, note: Optional[str] = None) -> dict:
+    """Mark a task done. With reminder_id (from get_everything's tasks/reminders): closes that reminder.
+    Without: logs the event that completes the batch's next step (e.g. a nutrient dose), like the web's Mark done."""
+    with tool_db() as con:
+        if reminder_id is not None:
+            eid = close_reminder(con, batch_id, reminder_id, person(ctx))
+        else:
+            s = stats(con, get_batch(con, batch_id))
+            if not s["done_kind"]:
+                raise HTTPException(400, f"the next step ({s['next'] or 'none'}) isn't something to mark done")
+            eid = insert_event(con, batch_id, {"kind": s["done_kind"], "note": note or f"Done: {s['next']}"},
+                               person(ctx))
+        return {"event": row(con, "event", eid), "batch": batch_summary(con, batch_id)}
+
+
+@mcp.tool()
+def add_purchase(ctx: Context, name: str, qty: float, unit: str, paid: Optional[float] = None,
+                 kind: Optional[str] = None, inventory_id: Optional[int] = None, paid_by: Optional[str] = None,
+                 spent_on: Optional[str] = None, notes: Optional[str] = None) -> dict:
+    """Record something bought for the shelf. With inventory_id: restocks that item (qty in any unit that converts
+    to the item's; unit cost becomes the weighted average). Without: adds a new item (kind and unit from
+    get_everything's allowed lists). paid is the total price, or omit it for a gift / unknown price (no payment
+    recorded, unit cost unchanged). paid_by defaults to you; spent_on YYYY-MM-DD, default today."""
+    if (paid is not None and paid < 0) or qty <= 0:
+        raise ToolError("qty must be positive and paid can't be negative")
+    me, paid_by = person(ctx), paid_by or person(ctx)
+    f = {"name": name, "qty": qty, "delta": qty, "unit": unit, "paid": paid, "kind": kind, "notes": notes,
+         "paid_by": paid_by, "spent_on": iso("spent_on", spent_on)}
+    with tool_db() as con:
+        last = con.execute("SELECT COALESCE(MAX(id), 0) FROM payment").fetchone()[0]
+        if inventory_id is not None:
+            inv = con.execute("SELECT * FROM inventory WHERE id=?", (inventory_id,)).fetchone()
+            if not inv:
+                raise ToolError("inventory item not found")
+            f["delta"] = chem.convert(qty, unit, inv["unit"])
+            if f["delta"] is None:
+                raise ToolError(f"can't turn {unit} into {inv['unit']} for {inv['name']}")
+            restock(con, inventory_id, f)
+        else:
+            if kind not in INV_KINDS or unit not in UNITS:
+                raise HTTPException(400, f"kind must be one of {', '.join(INV_KINDS)}; unit one of {', '.join(UNITS)}")
+            inventory_id = add_stock(con, f)
+        if paid_by != me:
+            con.execute("UPDATE payment SET note=? WHERE id > ?", (entered_by(None, paid_by, me), last))
+        return {"item": row(con, "inventory", inventory_id)}
+
+
+@mcp.tool(name="record_payment")  # name taken by the web route/helper
+def tool_record_payment(ctx: Context, amount: float, paid_to: Optional[str] = None, item: Optional[str] = None,
+                   paid_by: Optional[str] = None, paid_on: Optional[str] = None, note: Optional[str] = None) -> dict:
+    """Record a shared cost (item, no paid_to) or paying someone back (paid_to). paid_by defaults to you;
+    paid_on YYYY-MM-DD, default today. Returns the payment and the new balances."""
+    me, paid_by = person(ctx), paid_by or person(ctx)
+    with tool_db() as con:
+        pid = insert_payment(con, {"amount": amount, "paid_to": paid_to, "item": item, "paid_by": paid_by,
+                                   "paid_on": iso("paid_on", paid_on), "note": entered_by(note, paid_by, me)})
+        bal, settle = settle_up(con.execute("SELECT * FROM payment").fetchall())
+        return {"payment": row(con, "payment", pid), "balances": bal, "settle_up": settle}
+
+
+def check_ingredient(kind, unit, added_on=None):
+    iso("added_on", added_on)
+    if kind not in KINDS or unit not in UNITS:
+        raise HTTPException(400, f"ingredient kind must be one of {', '.join(KINDS)}; unit one of {', '.join(UNITS)}")
+
+
+@mcp.tool()
+def create_batch(ctx: Context, name: str, volume_gal: float, yeast: Optional[str] = None, style: Optional[str] = None,
+                 n_need: str = "medium", nutrient_protocol: str = "tosna", goferm: bool = True,
+                 target_og: Optional[float] = None, target_fg: Optional[float] = None, notes: Optional[str] = None,
+                 source_url: Optional[str] = None, ingredients: list[dict] = []) -> dict:
+    """Plan a new batch (status planned). ingredients: [{kind, name, amount, unit, ppg?, added_on?}], kind and unit from
+    get_everything's allowed lists; honey ppg defaults to 35. All or nothing."""
+    if not name.strip() or n_need not in chem.N_FACTOR or nutrient_protocol not in PROTOCOLS:
+        raise ToolError(f"needs a name; n_need one of {', '.join(chem.N_FACTOR)}; "
+                        f"nutrient_protocol one of {', '.join(PROTOCOLS)}")
+    with tool_db() as con:
+        bid = con.execute("""INSERT INTO batch (name, status, volume_gal, yeast, style, n_need, nutrient_protocol, goferm,
+                                                target_og, target_fg, notes, source_url)
+                             VALUES (?, 'planned', ?,?,?,?,?,?,?,?,?,?)""",
+                          (name.strip(), volume_gal, yeast, style, n_need, nutrient_protocol, 1 if goferm else 0,
+                           target_og, target_fg, notes, source_url)).lastrowid
+        for i in ingredients:
+            check_ingredient(i.get("kind"), i.get("unit"), i.get("added_on"))
+            insert_ingredient(con, bid, i)
+        return {"batch": row(con, "batch", bid), "ingredients": [dict(r) for r in con.execute(
+            "SELECT * FROM ingredient WHERE batch_id=? ORDER BY id", (bid,))]}
+
+
+@mcp.tool(name="add_ingredient")  # name taken by the web route/helper
+def tool_add_ingredient(batch_id: int, kind: str, name: str, amount: float, unit: str, ppg: Optional[float] = None) -> dict:
+    """Add an ingredient to a batch or recipe (kind and unit from get_everything's allowed lists; honey ppg
+    defaults to 35)."""
+    with tool_db() as con:
+        check_ingredient(kind, unit)
+        iid = insert_ingredient(con, batch_id, {"kind": kind, "name": name, "amount": amount, "unit": unit, "ppg": ppg})
+        return {"ingredient": row(con, "ingredient", iid), "batch": batch_summary(con, batch_id)}

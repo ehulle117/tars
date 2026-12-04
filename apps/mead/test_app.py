@@ -1,8 +1,12 @@
-from pytest import approx
+import json
 import os
+
+import pytest
+from pytest import approx
 import tempfile
 
 os.environ["MEAD_DB"] = os.path.join(tempfile.mkdtemp(), "test.db")
+os.environ["MEAD_TOKENS"] = "Gabe:gabe-token, Ethan:ethan-token"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -608,3 +612,161 @@ def test_bottle_batch():
     assert not q("SELECT id FROM reminder WHERE batch_id=? AND done_on IS NULL", bid)
     assert not [t for t in c.get("/api/tasks").json() if t.get("reminder") and t["batch_id"] == bid]
     assert c.post(f"/batch/{bid}/bottling", data=form).status_code == 400  # already bottled
+
+
+GABE = {"Authorization": "Bearer gabe-token"}
+
+
+def test_api_all():
+    c.post("/batch", data={"name": "Dump test"})
+    bid = main.db().execute("SELECT max(id) FROM batch").fetchone()[0]
+    c.post(f"/batch/{bid}", data={"name": "Dump test", "status": "primary", "volume_gal": "1", "n_need": "medium",
+                                  "nutrient_protocol": "tosna", "start_date": "2026-10-01"})
+    c.post(f"/batch/{bid}/reading", data={"sg": "1.100"})
+    c.post(f"/batch/{bid}/reminder", data={"task": "Pull the spices"})
+    rid = main.db().execute("SELECT max(id) FROM reminder").fetchone()[0]
+    assert c.get("/api/all").status_code == 401
+    assert c.get("/api/all", headers={"Authorization": "Bearer nope"}).status_code == 401
+    r = c.get("/api/all", headers=GABE)
+    assert r.status_code == 200
+    d = r.json()
+    assert json.loads(json.dumps(d)) == d
+    b = next(b for b in d["batches"] if b["id"] == bid)
+    assert b["readings"][0]["sg"] == 1.1 and b["tosna"]["doses"] and b["reminders"][0]["id"] == rid
+    assert any(t.get("reminder") == rid for t in d["tasks"]) and "recipe" in {b["status"] for b in d["batches"]}
+
+
+H = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+def sse(r):
+    t = r.text
+    if r.headers.get("content-type", "").startswith("text/event-stream"):
+        t = [ln[5:] for ln in t.splitlines() if ln.startswith("data:")][-1]
+    return json.loads(t)
+
+
+@pytest.fixture(scope="module")
+def mcp():
+    """One client for every MCP test: the session manager runs once per process."""
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+    with TestClient(main.app, base_url="http://homebrew.tail94a391.ts.net") as mc:
+        assert mc.post("/mcp", json=init, headers=H).status_code == 401
+        assert mc.post("/mcp", json=init, headers={**H, **GABE, "Host": "evil.example"}).status_code == 421
+        r = mc.post("/mcp", json=init, headers={**H, **GABE})
+        assert r.status_code == 200 and "get_everything first" in sse(r)["result"]["instructions"]
+        s = {**H, **GABE, "Mcp-Session-Id": r.headers["mcp-session-id"], "Mcp-Protocol-Version": "2025-06-18"}
+        assert mc.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=s).status_code == 202
+
+        def rpc(method, params=None):
+            return sse(mc.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": method, "params": params or {}},
+                               headers=s))["result"]
+
+        def call(tool, **args):
+            """(ok, result): the tool's JSON, or the error text."""
+            res = rpc("tools/call", {"name": tool, "arguments": args})
+            text = res["content"][0]["text"]
+            return (False, text) if res.get("isError") else (True, json.loads(text))
+        call.rpc = rpc
+        yield call
+
+
+def test_mcp_tools_listed(mcp):
+    names = {t["name"] for t in mcp.rpc("tools/list")["tools"]}
+    assert names == {"get_everything", "add_reading", "log_event", "complete_task", "add_purchase", "record_payment",
+                     "create_batch", "add_ingredient"}
+    ok, d = mcp("get_everything")
+    assert ok and d["batches"] and d["allowed"]["events"] == main.EVENTS
+
+
+def test_mcp_batch_tools(mcp):
+    ok, d = mcp("create_batch", name="Agent mead", volume_gal=1, yeast="Lalvin 71B (5 g)", ingredients=[
+        {"kind": "honey", "name": "Clover", "amount": 3, "unit": "lb"},
+        {"kind": "water", "name": "Water", "amount": 1, "unit": "gal"}])
+    assert ok and d["batch"]["status"] == "planned" and len(d["ingredients"]) == 2 and d["ingredients"][0]["ppg"] == 35
+    ok, err = mcp("create_batch", name="Broken mead", volume_gal=1, ingredients=[
+        {"kind": "honey", "name": "Clover", "amount": 3, "unit": "lb"},
+        {"kind": "water", "name": "Water", "amount": 1, "unit": "bucket"}])
+    assert not ok and "unit" in err
+    assert main.db().execute("SELECT COUNT(*) FROM batch WHERE name='Broken mead'").fetchone()[0] == 0
+    bid = d["batch"]["id"]
+    assert not mcp("add_ingredient", batch_id=bid, kind="honey", name="x", amount=1, unit="bucket")[0]
+    assert mcp("add_ingredient", batch_id=bid, kind="spice", name="Cinnamon", amount=1, unit="each")[0]
+    c.post(f"/batch/{bid}", data={"name": "Agent mead", "status": "primary", "volume_gal": "1", "n_need": "medium",
+                                  "nutrient_protocol": "tosna", "start_date": "2026-10-01"})
+    ok, d = mcp("add_reading", batch_id=bid, sg=1.104, temp_f=68)
+    assert ok and d["reading"]["who"] == "Gabe" and "Nutrient dose 1" in d["batch"]["task"]
+    ok, err = mcp("add_reading", batch_id=bid, sg=1.5)
+    assert not ok and "between 0.980 and 1.200" in err
+    assert "not found" in mcp("add_reading", batch_id=99999, sg=1.0)[1]
+    ok, d = mcp("complete_task", batch_id=bid)  # TOSNA: the next step is a nutrient dose
+    assert ok and d["event"]["kind"] == "nutrient" and d["event"]["who"] == "Gabe" and "dose 2" in d["batch"]["task"]
+    assert not mcp("log_event", batch_id=bid, kind="party")[0]
+    assert not mcp("log_event", batch_id=bid, kind="tasting", rating=9)[0]
+    ok, d = mcp("log_event", batch_id=bid, kind="tasting", rating=4, note="nice")
+    assert ok and d["event"]["rating"] == 4 and d["event"]["who"] == "Gabe"
+    c.post(f"/batch/{bid}/reminder", data={"task": "Taste it"})
+    rid = main.db().execute("SELECT max(id) FROM reminder").fetchone()[0]
+    ok, d = mcp("complete_task", batch_id=bid, reminder_id=rid)
+    assert ok and d["event"]["note"] == "Done: Taste it"
+    assert main.db().execute("SELECT done_on FROM reminder WHERE id=?", (rid,)).fetchone()[0]
+    assert not any(t.get("reminder") == rid for t in c.get("/api/tasks").json())
+    assert not mcp("complete_task", batch_id=bid, reminder_id=rid)[0]  # already closed
+
+
+def test_mcp_money_tools(mcp):
+    ok, d = mcp("add_purchase", name="Agent honey", qty=2, unit="lb", paid=20, kind="honey")
+    assert ok and d["item"]["unit_cost"] == approx(10)
+    ok, d = mcp("add_purchase", name="Agent honey", qty=2, unit="lb", paid=30, inventory_id=d["item"]["id"])
+    assert ok and d["item"]["qty"] == approx(4) and d["item"]["unit_cost"] == approx(12.5)  # (2 * 10 + 30) / 4
+    pay = main.db().execute("SELECT * FROM payment ORDER BY id DESC LIMIT 1").fetchone()
+    assert pay["paid_by"] == "Gabe" and pay["item"] == "2 lb Agent honey (restock)" and pay["amount"] == 30
+    assert not mcp("add_purchase", name="x", qty=1, unit="bucket", paid=1, kind="honey")[0]
+    ok, d = mcp("record_payment", amount=12, item="Bottles", paid_by="Ethan", note="corks too")
+    assert ok and d["payment"]["paid_by"] == "Ethan" and d["payment"]["note"] == "corks too (entered by Gabe)"
+    before = d["balances"]
+    ok, d = mcp("record_payment", amount=10, paid_to="Ethan")
+    assert ok and d["payment"]["paid_by"] == "Gabe" and d["payment"]["item"] == "Paid back"
+    assert d["balances"]["Gabe"] == approx(before["Gabe"] + 10) and d["balances"]["Ethan"] == approx(before["Ethan"] - 10)
+    assert not mcp("record_payment", amount=5, paid_to="Gabe")[0]
+    assert d["payment"]["note"] is None  # Gabe's own payment: nothing to flag
+
+
+def test_mcp_tool_dates_checked(mcp):
+    bid = main.db().execute("SELECT id FROM batch WHERE name='Agent mead'").fetchone()[0]
+    for tool, args in [("add_reading", {"batch_id": bid, "sg": 1.05, "taken_on": "Dec 3"}),
+                       ("log_event", {"batch_id": bid, "kind": "note", "on_date": "12/3/2026"}),
+                       ("record_payment", {"amount": 1, "item": "x", "paid_on": "yesterday"}),
+                       ("add_purchase", {"name": "x", "qty": 1, "unit": "lb", "kind": "honey", "spent_on": "Dec 3"}),
+                       ("create_batch", {"name": "Dated mead", "volume_gal": 1, "ingredients": [
+                           {"kind": "honey", "name": "Clover", "amount": 3, "unit": "lb", "added_on": "Dec 3"}]})]:
+        ok, err = mcp(tool, **args)
+        assert not ok and "must be YYYY-MM-DD" in err, tool
+    assert main.db().execute("SELECT COUNT(*) FROM batch WHERE name='Dated mead'").fetchone()[0] == 0
+    assert mcp("log_event", batch_id=bid, kind="note", on_date="2026-11-30")[1]["event"]["on_date"] == "2026-11-30"
+    for page in ("/", "/tasks", "/api/tasks", f"/batch/{bid}", "/money"):
+        assert c.get(page).status_code == 200, page
+    assert c.get("/api/all", headers=GABE).status_code == 200
+
+
+def test_mcp_purchase_units_gifts_and_payers(mcp):
+    ok, d = mcp("add_purchase", name="Gift honey", qty=4, unit="lb", kind="honey")  # no price: a gift
+    iid, pays = d["item"]["id"], main.db().execute("SELECT COUNT(*) FROM payment").fetchone()[0]
+    assert ok and d["item"]["unit_cost"] is None
+    ok, d = mcp("add_purchase", name="Gift honey", qty=16, unit="oz", inventory_id=iid)
+    assert ok and d["item"]["qty"] == approx(5) and d["item"]["unit_cost"] is None
+    assert main.db().execute("SELECT COUNT(*) FROM payment").fetchone()[0] == pays
+    ok, d = mcp("add_purchase", name="Gift honey", qty=1, unit="lb", paid=10, inventory_id=iid, paid_by="Ethan")
+    assert ok and d["item"]["qty"] == approx(6) and d["item"]["unit_cost"] == approx(10)
+    pay = main.db().execute("SELECT * FROM payment ORDER BY id DESC LIMIT 1").fetchone()
+    assert pay["paid_by"] == "Ethan" and pay["note"] == "(entered by Gabe)" and pay["item"] == "1 lb Gift honey (restock)"
+    assert "can't turn each into lb" in mcp("add_purchase", name="x", qty=1, unit="each", inventory_id=iid)[1]
+    assert "inventory item not found" in mcp("add_purchase", name="x", qty=1, unit="lb", inventory_id=99999)[1]
+    assert not mcp("add_purchase", name="x", qty=1, unit="lb", kind="honey", paid=-1)[0]
+
+
+def test_bearer_scheme_any_case():
+    assert main.caller("bearer gabe-token") == main.caller("BEARER  gabe-token ") == "Gabe"
+    assert main.caller("Basic gabe-token") is None and main.caller(None) is None and main.caller("gabe-token") is None
+    assert c.get("/api/all", headers={"Authorization": "bearer ethan-token"}).status_code == 200

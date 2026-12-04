@@ -92,6 +92,12 @@ spec:
           env:
             - name: TZ
               value: "America/New_York"
+            - name: MEAD_TOKENS  # "Name:token,Name:token" for /mcp and /api/all; optional, without it they refuse everyone
+              valueFrom:
+                secretKeyRef:
+                  name: mead-api-tokens
+                  key: tokens
+                  optional: true
           ports:
             - containerPort: 8770
           readinessProbe:

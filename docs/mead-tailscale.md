@@ -6,6 +6,11 @@ nothing else: not tars, not case, not the rest of the tailnet.
 
 The app has no login, so anyone it's shared with can add, edit and delete everything.
 
+It also serves an MCP endpoint at `/mcp` (for Claude) and a JSON dump at `/api/all`. Those two
+need a per-person token: Secret `mead-api-tokens`, key `tokens`, format `Name:token,Name:token`
+(the name is who writes get credited to). Without the Secret they refuse everyone. Setup for
+Gabe's Claude is in `apps/mead/AGENT-ONBOARDING.md`.
+
 ## Setup (once, in this order: the pod won't start until step 3 is done)
 
 ### 1. Policy: allow the port
