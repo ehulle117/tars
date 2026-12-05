@@ -128,7 +128,7 @@ spec:
       containers:
         - name: bridge
           # 3.12 pinned: the stdlib `crypt` module (router login hash) is gone in 3.13.
-          image: python:3.12-alpine
+          image: python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
           command: ["python", "-u", "/app/bridge.py"]
           ports:
             - containerPort: 3000
