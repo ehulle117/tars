@@ -2,8 +2,7 @@
 # kube-router policy controller).
 #
 # The pods below handle untrusted input - torrents (qbittorrent), arbitrary
-# websites (flaresolverr), Tailscale peers (mead), ADS-B/aircraft lookups (adsb-tools), and uploaded raw files
-# parsed by LibRaw (film-archive). If one of them is
+# websites (flaresolverr), Tailscale peers (mead), and ADS-B/aircraft lookups (adsb-tools). If one of them is
 # compromised it shouldn't be a foothold into the rest of the cluster or the
 # home LAN, so:
 #   - nothing in this namespace accepts connections *from* them, and
@@ -59,7 +58,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: NotIn
-                values: [qbittorrent, flaresolverr, mead, adsb-tools-poller, adsb-tools-map, adsb-tools-coverage, film-archive]
+                values: [qbittorrent, flaresolverr, mead, adsb-tools-poller, adsb-tools-map, adsb-tools-coverage]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -71,7 +70,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [qbittorrent, flaresolverr, mead, adsb-tools-poller, adsb-tools-map, adsb-tools-coverage, film-archive]
+        values: [qbittorrent, flaresolverr, mead, adsb-tools-poller, adsb-tools-map, adsb-tools-coverage]
   policyTypes: ["Egress"]
   egress:
     - to:
