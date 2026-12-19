@@ -14,7 +14,7 @@ flowchart TB
         subgraph appsns["namespace: apps"]
             homarr["Homarr\n(dashboard)"]
             arrstack["*arr stack\nSonarr / Radarr / Lidarr / Readarr\nProwlarr / Overseerr / Fetcharr"]
-            qbit["qBittorrent + Gluetun VPN\n(+ FlareSolverr)"]
+            qbit["qBittorrent + Gluetun VPN"]
             arm["ARM\n(disc ripper, needs /dev/sr0)"]
             kuma["Uptime Kuma"]
             updater["tars-updater-agent\n(Trivy scans, update digest)"]
@@ -67,9 +67,7 @@ sequenceDiagram
 
 ## Notable design choices
 
-- **Prowlarr + FlareSolverr**: Prowlarr centralizes indexer config for the
-  *arr stack; FlareSolverr sits in front of indexers that use Cloudflare
-  challenges.
+- **Prowlarr**: centralizes indexer config for the *arr stack.
 - **tars-updater-agent**: a custom-built (not off-the-shelf) service —
   scans running container images with Trivy daily, and posts a weekly
   digest of pending OS/container updates to Discord via the Tars bot.
