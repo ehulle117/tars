@@ -73,12 +73,13 @@ spec:
               value: "365"
           ports:
             - containerPort: 8080
-          # Starts as root to chown /data, then drops to PUID/PGID.
+          # Starts as root to chown /data, then drops to PUID/PGID. NET_BIND_SERVICE
+          # is a file capability on the caddy binary, which won't exec without it.
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "NET_BIND_SERVICE", "SETGID", "SETUID"]
           # /healthz listens on localhost only (same check as the image's HEALTHCHECK).
           readinessProbe:
             exec:
