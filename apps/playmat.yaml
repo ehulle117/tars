@@ -1,0 +1,116 @@
+# Playmat: browser client + server for XMage (Magic rules engine, AI opponents),
+# used to playtest Commander decks from any device. http://magic.case.local.
+# Accounts are on because decks only sync between devices for signed-in players.
+# No mail is configured, so there is no password reset.
+# Everything persistent (accounts, decks, replays) is under /data, covered by the
+# nightly tars appdata backup. Third-party alpha software, so network-policies.yaml
+# keeps it to DNS and the internet (card pictures come from Scryfall).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: playmat-data-tars
+  namespace: apps
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: playmat
+  namespace: apps
+  labels:
+    app: playmat
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # SQLite: exactly one writer
+  selector:
+    matchLabels:
+      app: playmat
+  template:
+    metadata:
+      labels:
+        app: playmat
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: tars
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: playmat
+          image: ghcr.io/arcanite24/playmat:v0.5.0@sha256:141444ca0d837f435b390df0b22f2c4b93c2bcd55d1dccff38f8e0193ab38bf0
+          env:
+            - name: TZ
+              value: America/New_York
+            - name: PUID
+              value: "1000"
+            - name: PGID
+              value: "1000"
+            - name: XMAGE_SERVER_NAME
+              value: Tars
+            - name: XMAGE_AUTH
+              value: "true"
+            - name: XMAGE_ALLOWED_ORIGINS
+              value: http://magic.case.local,http://192.168.8.103:8771
+            - name: XMAGE_PUBLIC_URL
+              value: http://magic.case.local
+            - name: XMAGE_MEMORY
+              value: 2g
+            # Leave CPU for the rest of the node: the Monte Carlo AI pins every core.
+            - name: XMAGE_AI_THREADS
+              value: "4"
+            - name: XMAGE_MONTE_CARLO
+              value: "false"
+            # An idle player concedes after this many seconds (default 600).
+            - name: XMAGE_MAX_SECONDS_IDLE
+              value: "3600"
+            - name: XMAGE_REPLAY_DAYS
+              value: "365"
+          ports:
+            - containerPort: 8080
+          # Starts as root to chown /data, then drops to PUID/PGID.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"]
+          # /healthz listens on localhost only (same check as the image's HEALTHCHECK).
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - exec 3<>/dev/tcp/127.0.0.1/17173 && printf 'GET /healthz HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 1Gi
+            limits:
+              memory: 3584Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: playmat-data-tars
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: playmat-svc
+  namespace: apps
+spec:
+  type: LoadBalancer
+  selector:
+    app: playmat
+  ports:
+    - port: 8771
+      targetPort: 8080
