@@ -72,7 +72,7 @@ data:
             prowlarr_error = str(e)
 
     # The *arr apps reach indexers through Prowlarr with a shorter timeout, so a
-    # slow FlareSolverr/Cloudflare solve (kickass ~70-100s) marks them failed
+    # slow indexer response (over the app's limit) marks them failed
     # there for hours while Prowlarr itself is fine. Only report those app-side
     # warnings if Prowlarr also has one of the named indexers failing long-term.
     prowlarr_stale_names = {i["name"] for i in prowlarr_stale}

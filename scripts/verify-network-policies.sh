@@ -9,7 +9,7 @@ expect() { # expect <want: open|closed> <label> <cmd...>
   if "$@" >/dev/null 2>&1; then got=open; else got=closed; fi
   if [ "$got" = "$want" ]; then echo "ok    $label ($got)"; ok=$((ok+1)); else echo "FAIL  $label (want $want, got $got)"; bad=$((bad+1)); fi
 }
-from() { local app=$1; shift; kubectl -n apps exec "deploy/$app" -c "$app" -- "$@"; }
+from() { local app=$1; shift; kubectl -n apps exec "deploy/$app" -- "$@"; }
 tcp() { curl -s -o /dev/null -m 5 "http://$1/"; }
 
 # LAN -> LoadBalancer services still work (trusted and untrusted targets)
@@ -22,15 +22,14 @@ expect closed "LAN -> gluetun proxy :8888"   nc -z -w 3 192.168.8.103 8888
 
 # Trusted pods -> untrusted pods still work
 expect open   "sonarr -> qbittorrent-svc:8090"  from sonarr curl -s -o /dev/null -m 5 http://qbittorrent-svc:8090/
-expect open   "prowlarr -> flaresolverr-svc"    from prowlarr curl -s -o /dev/null -m 5 http://flaresolverr-svc:8191/
 
 # Untrusted pods can't reach other pods or the LAN, but can reach the internet
-# (Gluetun's own firewall already blocks qbittorrent from the LAN, so flaresolverr is the
+# (Gluetun's own firewall already blocks qbittorrent from the LAN, so adsb-tools-map is the
 # meaningful test here)
-expect closed "flaresolverr -> sonarr-svc:8989" from flaresolverr curl -s -o /dev/null -m 5 http://sonarr-svc:8989/
-expect closed "flaresolverr -> router"          from flaresolverr curl -s -o /dev/null -m 5 http://192.168.8.1/
-expect closed "flaresolverr -> Case"            from flaresolverr curl -s -o /dev/null -m 5 http://192.168.8.152/
-expect open   "flaresolverr -> internet"        from flaresolverr curl -s -o /dev/null -m 10 https://example.com/
+expect closed "adsb-tools-map -> sonarr-svc:8989" from adsb-tools-map curl -s -o /dev/null -m 5 http://sonarr-svc:8989/
+expect closed "adsb-tools-map -> router"          from adsb-tools-map curl -s -o /dev/null -m 5 http://192.168.8.1/
+expect closed "adsb-tools-map -> Case"            from adsb-tools-map curl -s -o /dev/null -m 5 http://192.168.8.152/
+expect open   "adsb-tools-map -> internet"        from adsb-tools-map curl -s -o /dev/null -m 10 https://example.com/
 
 echo "$ok ok, $bad failed"; kubectl -n apps get pods | grep -vE 'Running|Completed' || true
 [ "$bad" -eq 0 ]

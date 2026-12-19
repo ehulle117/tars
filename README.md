@@ -28,7 +28,6 @@ All workloads run in the `apps` namespace unless noted.
 | [Prowlarr](https://prowlarr.com/) | [`apps/prowlarr.yaml`](apps/prowlarr.yaml) | `lscr.io/linuxserver/prowlarr` | Indexer manager, feeds the *arr apps |
 | [Overseerr](https://overseerr.dev/) | [`apps/overseerr.yaml`](apps/overseerr.yaml) | `lscr.io/linuxserver/overseerr` | Request front-end for Sonarr/Radarr |
 | [qBittorrent](https://www.qbittorrent.org/) | [`apps/qbittorrent.yaml`](apps/qbittorrent.yaml) | `linuxserver/qbittorrent` + `qmcgaw/gluetun` | Torrent client behind a Gluetun PIA VPN sidecar (kill switch, port forwarding). Gluetun's HTTP proxy (:8888) also fronts Prowlarr. Stops seeding after 30 days. Replaced Deluge on 2026-12-01 |
-| [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) | [`apps/flaresolverr.yaml`](apps/flaresolverr.yaml) | `ghcr.io/flaresolverr/flaresolverr` | Cloudflare bypass proxy for Prowlarr indexers |
 | [ARM](https://github.com/automatic-ripping-machine/automatic-ripping-machine) | [`apps/arm.yaml`](apps/arm.yaml) | `automaticrippingmachine/automatic-ripping-machine` | Automatic disc ripping (needs host `/dev/sr0`, privileged) |
 | [Fetcharr](https://github.com/egg82/fetcharr) | [`apps/fetcharr.yaml`](apps/fetcharr.yaml) | `egg82/fetcharr` | Syncs quality profiles/tags across *arr apps |
 | [Home Assistant](https://www.home-assistant.io/) | [`apps/homeassistant.yaml`](apps/homeassistant.yaml) | `ghcr.io/home-assistant/home-assistant` | Home automation; Sonoff SNZB-02 temp/humidity sensors via ZHA. The Sonoff Zigbee dongle is plugged into `tars` (pod is privileged and mounts `/dev/serial` for ZHA's `/dev/serial/by-id/...` path) - restart the pod after plugging/replugging it. Port 8123 |
@@ -64,9 +63,8 @@ Our own `ghcr.io/ehulle117/*` images are excluded since this repo builds them.
 ## Network policies
 
 [`apps/network-policies.yaml`](apps/network-policies.yaml) isolates the pods
-that handle untrusted input (qbittorrent, flaresolverr, mead,
-adsb-tools). No other pod accepts connections from them, and they can reach
-only DNS and the public internet: not the LAN, and not other pods. Everything
+that handle untrusted input (qbittorrent, mead, adsb-tools). No other pod
+accepts connections from them, and they can reach only DNS and the public internet: not the LAN, and not other pods. Everything
 else keeps today's behavior. When adding an app like that, add its `app`
 label to both lists. To check the policies after a change, run
 [`scripts/verify-network-policies.sh`](scripts/verify-network-policies.sh).
