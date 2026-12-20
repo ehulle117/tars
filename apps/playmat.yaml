@@ -44,7 +44,8 @@ spec:
       containers:
         - name: playmat
           image: ghcr.io/arcanite24/playmat:v0.5.0@sha256:141444ca0d837f435b390df0b22f2c4b93c2bcd55d1dccff38f8e0193ab38bf0
-          # Upstream's Play screen is wider than a phone (Play button cut off), so add
+          # On a phone, upstream's Play screen is too wide (Play button cut off) and the match
+          # buttons cover your exile and commander piles, so add
           # PHONE_CSS to the page at startup, then run the image's own entrypoint.
           # Drop both if a newer Playmat fits by itself.
           command:
@@ -59,6 +60,14 @@ spec:
                 [class*="_firstGameActions_"]{flex-wrap:wrap}
                 [class*="_rosterList_"] [class*="_box_"]{transform:none}
                 [class*="_rail_"] [class*="_tools_"]>:is([aria-label="Updates"],[aria-label="Discord"],[aria-label="How to play"]){display:none}
+                }
+                @media (max-width:640px){
+                [data-layout="tall"][data-touch] [class*="_hand_"]{bottom:calc(-118px - var(--hand-sink))}
+                [data-layout="tall"][data-touch] [class*="_cluster_"]{bottom:128px;pointer-events:none}
+                [data-layout="tall"][data-touch] [class*="_cluster_"]>[class*="_headline_"]{position:absolute;right:0;bottom:calc(182px + var(--hand-raise,0px));width:max-content}
+                [data-layout="tall"][data-touch] [class*="_cluster_"] button{pointer-events:auto}
+                [data-layout="tall"][data-touch] [class*="_myPiles_"] [class*="_stack_"]{width:clamp(56px,calc((20px + var(--hand-raise,0px))*.716),92px)}
+                [data-layout="tall"][data-touch] [class*="_myPiles_"] [class*="_label_"]{white-space:nowrap}
                 }
             - name: TZ
               value: America/New_York
