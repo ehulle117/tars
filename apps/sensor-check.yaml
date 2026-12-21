@@ -1,0 +1,93 @@
+# Home Assistant keeps showing a Zigbee sensor's last reading for ~6h after it
+# drops off, and a restart re-stamps that old reading as if it were new. The
+# only honest signal is ZHA's own last-contact time, so this reads it straight
+# out of zigbee.db (read-only) and queues findings like every other detector.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sensor-check-script
+  namespace: apps
+data:
+  check.py: |
+    import json
+    import os
+    import sqlite3
+    import time
+    from datetime import datetime
+
+    CONFIG = os.environ.get("HA_CONFIG", "/config")
+    QUEUE_DIR = os.environ.get("QUEUE_DIR", "/queue/.tars-triage-queue")
+    # Not lower: the battery LCD sensors can go 2h+ between contacts and come
+    # back by themselves (2.4h seen on 2026-12-14). ZHA itself gives up at 6h.
+    SILENT_HOURS = 4
+
+    with open(f"{CONFIG}/.storage/core.device_registry") as f:
+        names = {ident[1]: dev.get("name_by_user") or dev.get("name")
+                 for dev in json.load(f)["data"]["devices"]
+                 for ident in dev["identifiers"] if ident[0] == "zha"}
+
+    # mode=ro, not immutable=1: recent contacts are still in the -wal file.
+    db = sqlite3.connect(f"file:{CONFIG}/zigbee.db?mode=ro", uri=True)
+    # ZHA versions its table names (zigbee_devices_v17), so take the newest.
+    table = max((r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'zigbee_devices_v[0-9]*'")),
+        key=lambda n: int(n.rsplit("_v", 1)[1]))
+    # nwk 0 is the dongle itself.
+    sensors = db.execute(f"SELECT ieee, last_seen FROM {table} WHERE nwk != 0").fetchall()
+
+    now = time.time()
+    silent = sorted((names.get(ieee) or ieee, int((now - (seen or 0)) / 3600))
+                    for ieee, seen in sensors if now - (seen or 0) > SILENT_HOURS * 3600)
+
+    if not silent:
+        print(f"All {len(sensors)} Zigbee sensors heard from in the last {SILENT_HOURS}h.")
+    else:
+        if len(silent) == len(sensors):
+            lines = [f"all {len(sensors)} Zigbee sensors silent for {SILENT_HOURS}h+ - "
+                     "check the Home Assistant pod and the Zigbee dongle, not the sensors"]
+        else:
+            lines = [f"`{name}` silent for {hours}h (Home Assistant may still show its old reading)"
+                     for name, hours in silent]
+        print(f"Found {len(silent)} silent sensor(s), queuing for triage.")
+        os.makedirs(QUEUE_DIR, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        with open(f"{QUEUE_DIR}/sensor-check-{stamp}.txt", "w") as f:
+            f.write("\n".join(f"- {line}" for line in lines))
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sensor-check
+  namespace: apps
+spec:
+  schedule: "11-59/30 * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: sensor-check
+            image: python:3.12-alpine
+            command: ["python", "/scripts/check.py"]
+            volumeMounts:
+            - name: script
+              mountPath: /scripts
+            - name: ha-config
+              mountPath: /config
+              readOnly: true
+            - name: triage-queue
+              mountPath: /queue
+          volumes:
+          - name: script
+            configMap:
+              name: sensor-check-script
+          # local-path volume on tars, so the job is scheduled there too.
+          - name: ha-config
+            persistentVolumeClaim:
+              claimName: homeassistant-config-pvc
+          - name: triage-queue
+            persistentVolumeClaim:
+              claimName: nfs-media-pvc

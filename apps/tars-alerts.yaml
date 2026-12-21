@@ -1,6 +1,7 @@
 # Posts every detector's findings straight to Discord. Every detector
 # (pod-health-check, resource-pressure-check, arr-queue-check,
-# qbit-stall-check, router-check, argo-sync-check, case-health-check, the
+# qbit-stall-check, router-check, argo-sync-check, case-health-check,
+# sensor-check, the
 # two *-appdata-backup CronJobs, tars-updater-agent's critical-CVE alert)
 # only ever detects and drops a file in .tars-triage-queue/ on the shared
 # nfs-media-pvc. This job drains that directory every run: one Forum thread
