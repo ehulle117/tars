@@ -4,15 +4,15 @@
 # sensor-check, the
 # two *-appdata-backup CronJobs, tars-updater-agent's critical-CVE alert)
 # only ever detects and drops a file in .tars-triage-queue/ on the shared
-# nfs-media-pvc. This job drains that directory every run: one Forum thread
-# per new finding in ALERTS_CHANNEL_ID, then deletes the file. No Claude, no
+# nfs-media-pvc. This job drains that directory every run: one message per
+# new finding in ALERTS_CHANNEL_ID (#alerts), then deletes the file. No Claude, no
 # GitHub - replaced the Claude+gh triage job that held a GitHub PAT and a
 # Claude token and acted on text that came from pod logs.
 #
 # Dedupe is a small JSON state file next to the queue: the same finding
 # (same source, same text with digits ignored, so restart counts and
 # timestamps don't make it "new") is posted once, then re-posted as a reply
-# in its original thread at most once a day while it keeps recurring.
+# to its original message at most once a day while it keeps recurring.
 # A failed post leaves the file for the next run and skips the Uptime Kuma
 # heartbeat - this job can't queue an alert about itself, so Kuma is the
 # only thing that notices it's broken.
@@ -54,6 +54,12 @@ data:
         return label + ":" + hashlib.sha1(re.sub(r"\d+", "#", findings).encode()).hexdigest()
 
 
+    def post(content, **extra):
+        # Findings can quote pod logs and torrent names: never let them ping.
+        return discord_post(BOT_TOKEN, f"/channels/{ALERTS_CHANNEL_ID}/messages",
+                            {"content": content[:2000], "allowed_mentions": {"parse": []}, **extra})
+
+
     try:
         with open(STATE_PATH) as f:
             state = json.load(f)
@@ -61,7 +67,9 @@ data:
         state = {}
 
     now = time.time()
-    state = {k: v for k, v in state.items() if now - v["last"] < FORGET_AFTER}
+    # Entries without "message" point at threads in the old #tars-alerts forum;
+    # dropping them makes a still-open problem post afresh in #alerts.
+    state = {k: v for k, v in state.items() if now - v["last"] < FORGET_AFTER and "message" in v}
 
     failed = 0
     files = sorted(os.listdir(QUEUE_DIR)) if os.path.isdir(QUEUE_DIR) else []
@@ -78,17 +86,15 @@ data:
             elif seen and now - seen["last"] < REPOST_AFTER:
                 print(f"[{label}] already posted {int((now - seen['last']) / 60)} min ago, skipping")
             elif seen:
-                discord_post(BOT_TOKEN, f"/channels/{seen['thread']}/messages",
-                             {"content": ("Still happening:\n" + findings)[:2000]})
+                # fail_if_not_exists: still post if someone deleted the original.
+                post(f"**{label}** still happening:\n{findings}",
+                     message_reference={"message_id": seen["message"], "fail_if_not_exists": False})
                 seen["last"] = now
-                print(f"[{label}] re-posted in thread {seen['thread']}")
+                print(f"[{label}] re-posted as a reply to {seen['message']}")
             else:
-                first_line = findings.splitlines()[0].strip("`*# ")
-                posted = discord_post(BOT_TOKEN, f"/channels/{ALERTS_CHANNEL_ID}/threads",
-                                      {"name": f"{label}: {first_line}"[:100],
-                                       "message": {"content": findings[:2000]}})
-                state[key] = {"thread": posted["id"], "last": now}
-                print(f"[{label}] posted thread {posted['id']}")
+                posted = post(f"**{label}**\n{findings}")
+                state[key] = {"message": posted["id"], "last": now}
+                print(f"[{label}] posted message {posted['id']}")
             os.remove(fpath)
         except Exception as e:
             # Leave the file for the next run rather than crashing - one bad
@@ -139,7 +145,7 @@ spec:
                   name: discord-alerts
                   key: bot_token
             - name: ALERTS_CHANNEL_ID
-              value: "1546905058099331202"
+              value: "1584974128547504148"  # #alerts
             - name: KUMA_PUSH_URL
               valueFrom:
                 secretKeyRef:
