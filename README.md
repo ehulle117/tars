@@ -49,7 +49,7 @@ All workloads run in the `apps` namespace unless noted.
 | Sensor check | [`apps/sensor-check.yaml`](apps/sensor-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, flags Zigbee sensors that haven't contacted the dongle in 4h+, read from ZHA's `zigbee.db` on Home Assistant's config volume (mounted read-only). Self-test: `scripts/sensor-check-selftest.py` |
 | Pod health check | [`apps/pod-health-check.yaml`](apps/pod-health-check.yaml) | `python:3.12-alpine` | CronJob, every 15 min, flags CrashLoopBackOff/ImagePullBackOff/OOMKilled/high-restart/stuck-Pending pods cluster-wide. Read-only via the `cluster-health-checker` ClusterRole. Detector only — queues, doesn't triage |
 | Resource pressure check | [`apps/resource-pressure-check.yaml`](apps/resource-pressure-check.yaml) | `python:3.12-alpine` | CronJob, every 30 min, checks node CPU/memory (via metrics-server) and DiskPressure/MemoryPressure conditions, plus Case's NFS export disk usage above 90%. Detector only — queues, doesn't triage |
-| Alerts | [`apps/tars-alerts.yaml`](apps/tars-alerts.yaml) | `python:3.12-alpine` | CronJob, every 15 min. Drains every detector's queued findings and posts each new one to Discord as a Forum thread, deduped (repeats re-posted at most daily). See \"Alerting\" below |
+| Alerts | [`apps/tars-alerts.yaml`](apps/tars-alerts.yaml) | `python:3.12-alpine` | CronJob, every 15 min. Drains every detector's queued findings and posts each new one to #alerts on Discord, deduped (repeats re-posted at most daily). See \"Alerting\" below |
 | Claude Code dev pod | [`apps/claude-code.yaml`](apps/claude-code.yaml) | `node:22-bookworm-slim` + `@anthropic-ai/claude-code` | Persistent pod you `kubectl exec` into for interactive Claude Code sessions against this repo/cluster. Not a service — just `sleep infinity` with PVCs for `/workspace` and `~/.claude` so login survives restarts. |
 
 ## Updates
@@ -104,11 +104,12 @@ thing that posts a problem report to Discord — no detector holds the bot
 token for alerts or knows a channel
 ID. Two channels total:
 
-- **Alerts channel** (`ALERTS_CHANNEL_ID`, Forum) — every problem
-  from every detector, one thread per distinct finding, thread title
-  `<source>: <summary>`.
-- **Digest channel** (`DIGEST_CHANNEL_ID`, `1546986016861192202`, plain
-  channel) — routine "you should know this" info that isn't a problem:
+- **Alerts channel** (`ALERTS_CHANNEL_ID`, #alerts, plain channel) — every
+  problem from every detector, one message per distinct finding. Uptime Kuma's
+  own webhook posts here too. Alerts up to 2026-12-22 are in the old
+  #tars-alerts forum.
+- **Digest channel** (`DIGEST_CHANNEL_ID`, `1546986016861192202`, Forum) —
+  routine "you should know this" info that isn't a problem:
   `tars-updater-agent`'s weekly OS/container update summary, and
   `router-check`'s list of upgradable `opkg` packages. Posted directly, no
   GitHub issue, no triage, no resolution tracking.
@@ -155,12 +156,12 @@ detectors above — one shape, no separate webhook-based path to keep in sync.
 
 ### `tars-alerts`
 
-Runs every 15 min. Each queued file becomes one Forum thread in
-`ALERTS_CHANNEL_ID`, titled `<source>: <first line>`, and the file is
+Runs every 15 min. Each queued file becomes one message in
+`ALERTS_CHANNEL_ID`, headed with its `<source>`, and the file is
 deleted after a successful post (a failed post leaves it for the next run).
 Repeats are deduped in `.tars-alert-state.json` next to the queue: the same
-finding (digits ignored) is posted once, then re-posted as a reply in its
-original thread at most once a day while it keeps recurring.
+finding (digits ignored) is posted once, then re-posted as a reply to its
+original message at most once a day while it keeps recurring.
 
 No Claude and no GitHub. This replaced a Claude + `gh` triage job that held a
 GitHub PAT and a Claude token while acting on text from pod logs.
