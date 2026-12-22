@@ -44,7 +44,9 @@ spec:
           effect: "NoSchedule"
       containers:
         - name: uptime-kuma
-          image: louislam/uptime-kuma:1@sha256:70233f4acb5163fd2a59a49909cf01e44415cecff13dba69e3a86647a2919f83
+          # slim: no bundled Chromium or MariaDB. No monitor here needs either,
+          # and they add 7 critical CVEs.
+          image: louislam/uptime-kuma:2.5.13-slim@sha256:4028be66c425621731407e992343d486f7b74e4e28956de032ce85552285beaa
           ports:
             - name: web
               containerPort: 3001
