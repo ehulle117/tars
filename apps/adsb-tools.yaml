@@ -11,8 +11,9 @@ spec:
     requests:
       storage: 5Gi
 ---
-# Replaces adsb-tools-data-pvc (on the Pi) when the SDR moves to tars. Unused
-# until then. Deleting the old PVC erases its data (reclaimPolicy: Delete).
+# In use since the SDR moved to tars (2026-12-27). adsb-tools-data-pvc above is
+# the old copy on the Pi, kept as a rollback until the Pi is retired. Deleting
+# that PVC erases its data (reclaimPolicy: Delete).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -46,12 +47,7 @@ spec:
         app: adsb-tools-poller
     spec:
       nodeSelector:
-        kubernetes.io/hostname: k3s-worker-pi
-      tolerations:
-        - key: arch
-          operator: Equal
-          value: arm64
-          effect: NoSchedule
+        kubernetes.io/hostname: tars
       containers:
         - name: poller
           image: ghcr.io/ehulle117/tars-adsb-tools:main
@@ -82,7 +78,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: adsb-tools-data-pvc
+            claimName: adsb-tools-data-tars
         - name: dump1090
           hostPath:
             path: /run/dump1090-mutability
@@ -120,12 +116,7 @@ spec:
         app: adsb-tools-map
     spec:
       nodeSelector:
-        kubernetes.io/hostname: k3s-worker-pi
-      tolerations:
-        - key: arch
-          operator: Equal
-          value: arm64
-          effect: NoSchedule
+        kubernetes.io/hostname: tars
       containers:
         - name: map
           image: ghcr.io/ehulle117/tars-adsb-tools:main
@@ -143,7 +134,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: adsb-tools-data-pvc
+            claimName: adsb-tools-data-tars
 ---
 apiVersion: v1
 kind: Service
@@ -179,12 +170,7 @@ spec:
         app: adsb-tools-coverage
     spec:
       nodeSelector:
-        kubernetes.io/hostname: k3s-worker-pi
-      tolerations:
-        - key: arch
-          operator: Equal
-          value: arm64
-          effect: NoSchedule
+        kubernetes.io/hostname: tars
       containers:
         - name: coverage
           image: ghcr.io/ehulle117/tars-adsb-tools:main
@@ -202,7 +188,7 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: adsb-tools-data-pvc
+            claimName: adsb-tools-data-tars
 ---
 apiVersion: v1
 kind: Service
