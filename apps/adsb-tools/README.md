@@ -2,7 +2,7 @@
 
 Six small features built on top of `dump1090`'s live aircraft feed, all
 sharing one poller and one SQLite database. Runs in the k3s cluster,
-pinned to `k3s-worker-pi` (see `../adsb-tools.yaml`) since it reads the
+pinned to `tars` (see `../adsb-tools.yaml`) since it reads the
 `aircraft.json` that `dump1090-mutability` writes on that node.
 
 - **Flight logger** (`logger.py`) — every aircraft seen, with session start/end and min/max altitude/speed, in `sightings`.
@@ -17,7 +17,11 @@ pinned to `k3s-worker-pi` (see `../adsb-tools.yaml`) since it reads the
 ## What stays outside this repo
 
 `dump1090-mutability` (owns the RTL-SDR USB device) runs as a systemd
-service directly on the Pi — not containerized, not part of this deploy.
+service directly on `tars` — not containerized, not part of this deploy.
+Host setup there: `apt install --no-install-recommends dump1090-mutability
+rtl-sdr` (the recommended lighttpd would fight Traefik for port 80),
+`blacklist dvb_usb_rtl28xxu` in `/etc/modprobe.d/`, and the `dump1090` user in
+the `plugdev` group.
 The poller pod mounts its `/run/dump1090-mutability` directory read-only
 (hostPath) and reads `aircraft.json` from it directly
 (`AIRCRAFT_URL=file:///dump1090/aircraft.json`). There is deliberately no
