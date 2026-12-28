@@ -16,7 +16,6 @@ flowchart TB
             arrstack["*arr stack\nSonarr / Radarr / Lidarr / Readarr\nProwlarr / Overseerr / Fetcharr"]
             qbit["qBittorrent + Gluetun VPN"]
             arm["ARM\n(disc ripper, needs /dev/sr0)"]
-            kuma["Uptime Kuma"]
             updater["tars-updater-agent\n(Trivy scans, update digest)"]
             backup["backup CronJob\n(daily 3 AM)"]
         end
@@ -24,6 +23,7 @@ flowchart TB
 
     subgraph case["Case — Unraid (192.168.8.152)"]
         nfs["NFS export\n/mnt/user/data"]
+        kuma["Uptime Kuma"]
     end
 
     gitrepo[("this repo (git)\nmain branch")] -->|watches, auto-sync| argocd
@@ -34,7 +34,7 @@ flowchart TB
     arm -->|ReadWriteMany PVC\nnfs-media| nfs
 
     updater -->|weekly digest| discordbot["Discord\n(Tars bot)"]
-    kuma -.->|health checks| appsns
+    appsns -.->|heartbeats| kuma
 ```
 
 ## Deployment flow (GitOps)

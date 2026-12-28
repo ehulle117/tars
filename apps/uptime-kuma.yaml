@@ -1,7 +1,8 @@
-# Uptime Kuma - status/uptime monitoring.
+# Uptime Kuma moved to Case (Unraid container `uptime-kuma`, port 3001) on
+# 2026-12-27, so it keeps watching when the cluster is down.
 #
-# Pinned to the Raspberry Pi worker node so it stays up independently of
-# tars (the thing it's often monitoring).
+# Only the old volume on the Pi is left, as a rollback copy. Deleting this PVC
+# erases its data (reclaimPolicy: Delete); remove it when the Pi is retired.
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -15,88 +16,3 @@ spec:
   resources:
     requests:
       storage: 1Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: uptime-kuma
-  namespace: apps
-  labels:
-    app: uptime-kuma
-spec:
-  replicas: 1
-  selector:
-    matchLabels:
-      app: uptime-kuma
-  strategy:
-    type: Recreate
-  template:
-    metadata:
-      labels:
-        app: uptime-kuma
-    spec:
-      nodeSelector:
-        kubernetes.io/arch: arm64
-      tolerations:
-        - key: "arch"
-          operator: "Equal"
-          value: "arm64"
-          effect: "NoSchedule"
-      containers:
-        - name: uptime-kuma
-          # slim: no bundled Chromium or MariaDB. No monitor here needs either,
-          # and they add 7 critical CVEs.
-          image: louislam/uptime-kuma:2.5.13-slim@sha256:4028be66c425621731407e992343d486f7b74e4e28956de032ce85552285beaa
-          ports:
-            - name: web
-              containerPort: 3001
-          volumeMounts:
-            - name: data
-              mountPath: /app/data
-          resources:
-            requests:
-              cpu: 50m
-              memory: 128Mi
-            limits:
-              memory: 512Mi
-          livenessProbe:
-            tcpSocket:
-              port: 3001
-            initialDelaySeconds: 30
-            periodSeconds: 30
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: uptime-kuma-data-pvc
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: uptime-kuma-svc
-  namespace: apps
-spec:
-  selector:
-    app: uptime-kuma
-  ports:
-    - name: web
-      protocol: TCP
-      port: 3001
-      targetPort: 3001
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: uptime-kuma-ingress
-  namespace: apps
-spec:
-  rules:
-    - host: uptime-kuma.tars.local
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: uptime-kuma-svc
-                port:
-                  number: 3001
