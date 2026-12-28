@@ -16,7 +16,7 @@ from photo_lookup import get_photo
 
 # Raw IP:port, not the .tars.local hostname - that only resolves via the
 # home router's local DNS, which a phone on Private DNS / cellular won't use.
-MAP_URL = "http://192.168.8.226:8766"
+MAP_URL = "http://192.168.8.103:8766"
 
 EMERGENCY_SQUAWKS = {"7500", "7600", "7700"}  # hijack, radio failure, general emergency
 SQUAWK_MEANING = {"7500": "HIJACK", "7600": "RADIO FAILURE", "7700": "GENERAL EMERGENCY"}
