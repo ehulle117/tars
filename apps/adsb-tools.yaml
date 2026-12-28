@@ -11,6 +11,21 @@ spec:
     requests:
       storage: 5Gi
 ---
+# Replaces adsb-tools-data-pvc (on the Pi) when the SDR moves to tars. Unused
+# until then. Deleting the old PVC erases its data (reclaimPolicy: Delete).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: adsb-tools-data-tars
+  namespace: apps
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 5Gi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
