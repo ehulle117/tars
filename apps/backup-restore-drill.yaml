@@ -26,6 +26,7 @@ data:
     QUEUE_DIR = os.environ.get("QUEUE_DIR", "/queue/.tars-triage-queue")
     MAX_AGE_H = 48
     DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+    H2_SUFFIXES = (".mv.db", ".lock.db", ".trace.db")  # Playmat's H2 files: not SQLite, so not checked
     # Each archive must contain these, and each must have rows in its table.
     REQUIRED = {
         "tars_k8s_appdata": {"home-assistant_v2.db": "states", "mead.db": "reading"},
@@ -52,7 +53,7 @@ data:
                 with tarfile.open(newest, "r|gz") as tar:  # stream: reads the whole archive end to end
                     for m in tar:
                         base = m.name.removesuffix("-wal")
-                        if m.isfile() and base.endswith(DB_SUFFIXES):
+                        if m.isfile() and base.endswith(DB_SUFFIXES) and not base.endswith(H2_SUFFIXES):
                             tar.extract(m, tmp, filter="data")
                             if base == m.name:
                                 dbs.append(m.name)

@@ -32,6 +32,9 @@ def build(root, corrupt=False, drop_mead=False, stale=False, empty_states=False)
             os.makedirs(d)
             rows = 0 if (empty_states and table == "states") else 5
             keep.append(make_db(os.path.join(d, db), table, rows, wal=(db == "home-assistant_v2.db")))
+        for h2 in ("cards.h2.mv.db", "cards.h2.lock.db"):  # Playmat's H2 files must be ignored
+            with open(os.path.join(src, h2), "w") as f:
+                f.write("H:2,block:3,blockSize:1000\n" * 50)
         if corrupt and set_name.startswith("tars"):
             p = glob.glob(f"{src}/*/mead.db")[0]
             with open(p, "r+b") as f:
